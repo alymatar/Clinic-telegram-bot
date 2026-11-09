@@ -9,6 +9,8 @@ from telegram.ext import (
 from config import load_config
 from llm import llm_answer, clear_memory
 from conversation_store import save_name
+from appointments import pending_handoffs, mark_handoff_notified
+import os
 import asyncio
 import logging
 import requests
@@ -80,6 +82,24 @@ async def llm_messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     await message.reply_text(answer)
+    await notify_staff(context)
+
+
+async def notify_staff(context):
+    """Send any waiting handoff alerts to the clinic staff chat (STAFF_TELEGRAM_ID, default = the allowed user)."""
+    staff_id = int(os.getenv("STAFF_TELEGRAM_ID") or context.bot_data["allowed_user_id"])
+    for h in pending_handoffs():
+        text = (
+            ("URGENT - " if h["urgent"] else "")
+            + "Patient needs a person\n"
+            + f"Name: {h['name'] or 'unknown'}\nPhone: {h['phone'] or 'unknown'}\n"
+            + f"Reason: {h['reason']}\nLast message: {h['last_message']}\nTime: {h['created']}"
+        )
+        try:
+            await context.bot.send_message(chat_id=staff_id, text=text)
+            mark_handoff_notified(h["id"])
+        except Exception:
+            log.exception("STAFF NOTIFY ERROR (will retry on the next message)")
 
 
 async def reset_conversation(update: Update, context: ContextTypes.DEFAULT_TYPE):
