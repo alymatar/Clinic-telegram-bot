@@ -7,6 +7,7 @@ from dotenv import load_dotenv
 from calculator import calculate
 from conversation_store import add_exchange, clear_history, get_history, get_name
 from document_search import search_document
+from appointments import save_appointment
 
 load_dotenv(override=True)
 
@@ -53,6 +54,23 @@ TOOLS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "save_appointment",
+            "description": "Save a booking ONLY after the patient has given their full name, phone number and preferred day and time.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "phone": {"type": "string"},
+                    "time": {"type": "string", "description": "Day and time as the patient said it"},
+                },
+                "required": ["name", "phone", "time"],
+                "additionalProperties": False,
+            },
+        },
+    },
 ]
 
 
@@ -62,6 +80,11 @@ def run_tool(tool_name, arguments):
         if not isinstance(query, str):
             raise ValueError("search_document query must be text")
         return search_document(query)
+
+    if tool_name == "save_appointment":
+        return save_appointment(
+            arguments.get("name"), arguments.get("phone"), arguments.get("time")
+        )
 
     if tool_name == "calculate":
         return calculate(
@@ -124,7 +147,7 @@ def llm_answer(message: str, user_id: int) -> str:
                 "the same language and dialect as the patient (Egyptian Arabic or "
                 "English), in short friendly messages. Never give medical advice or "
                 "diagnoses; for pain, swelling or bleeding tell the patient to call "
-                "the clinic. Use search_document only when "
+                "the clinic. To book an appointment, ask the patient for their full name, phone number and preferred day and time (one or two questions at a time), then call save_appointment and confirm the booking back to them. Never tell them to call or visit a website to book. Use search_document only when "
                 "the question needs the configured document. Use calculate for "
                 "arithmetic and explain the result clearly. If document search "
                 "returns no useful passages, say you could not find the answer "
