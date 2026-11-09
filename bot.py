@@ -117,7 +117,19 @@ async def set_user_name(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 def main():
     config = load_config()
-    application = Application.builder().token(config["bot_token"]).build()
+    import os
+    builder = (
+        Application.builder()
+        .token(config["bot_token"])
+        .connect_timeout(30)
+        .read_timeout(30)
+        .write_timeout(30)
+        .pool_timeout(30)
+    )
+    proxy = os.getenv("TELEGRAM_PROXY", "").strip()
+    if proxy:  # example: http://127.0.0.1:10809 or socks5://127.0.0.1:1080
+        builder = builder.proxy(proxy).get_updates_proxy(proxy)
+    application = builder.build()
     application.bot_data["allowed_user_id"] = config["allowed_user_id"]
     application.add_handler(CommandHandler("start", start))
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, llm_messages))
