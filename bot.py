@@ -10,7 +10,11 @@ from config import load_config
 from llm import llm_answer, clear_memory
 from conversation_store import save_name
 import asyncio
+import logging
 import requests
+
+logging.basicConfig(level=logging.INFO)
+log = logging.getLogger("bot")
 
 
 def is_authorized(update: Update, allowed_user_id: int) -> bool:
@@ -57,15 +61,20 @@ async def llm_messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
             update.effective_user.id,
         )
     except requests.Timeout:
+        log.exception("LLM ERROR")
         await message.reply_text("The model is taking longer than expected")
         return
-    except requests.HTTPError:
+    except requests.HTTPError as e:
+        log.exception("LLM ERROR")
+        log.error("Model said: %s", getattr(e.response, "text", "")[:500])
         await message.reply_text("The model service could not complete the request.")
         return
     except requests.RequestException:
+        log.exception("LLM ERROR")
         await message.reply_text("I could not connect to the model service.")
         return
     except (ValueError, KeyError, TypeError, ZeroDivisionError):
+        log.exception("LLM ERROR")
         await message.reply_text("I could not process that request. Please try again.")
         return
 
