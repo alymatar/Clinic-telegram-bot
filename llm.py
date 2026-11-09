@@ -8,7 +8,7 @@ from dotenv import load_dotenv
 from calculator import calculate
 from conversation_store import add_exchange, clear_history, get_history, get_name
 from document_search import search_document
-from appointments import save_appointment, check_free_slots
+from appointments import save_appointment, check_free_slots, now
 
 load_dotenv(override=True)
 
@@ -160,7 +160,7 @@ def llm_answer(message: str, user_id: int) -> str:
             "when appropriate, and do not replace it based on conversation guesses."
         )
 
-    TODAY = datetime.now().strftime("%A %Y-%m-%d")
+    TODAY = now().strftime("%A %Y-%m-%d, %H:%M")
 
     messages = [
         {
@@ -170,7 +170,7 @@ def llm_answer(message: str, user_id: int) -> str:
                 "the same language and dialect as the patient (Egyptian Arabic or "
                 "English), in short friendly messages. Never give medical advice or "
                 "diagnoses; for pain, swelling or bleeding tell the patient to call "
-                "the clinic. To book an appointment, ask the patient for their full name, phone number and preferred day (one or two questions at a time). Always call check_free_slots for that day and offer only free times. When the patient picks a free time, call save_appointment and confirm. If it says the time is taken, offer the free_slots it returns. Convert words like tomorrow or Saturday into a date using today's date, which is "+TODAY+". Never tell them to call or visit a website to book. Use search_document only when "
+                "the clinic. To book an appointment, ask the patient for their full name, phone number and preferred day (one or two questions at a time). Always call check_free_slots for that day and offer only free times. When the patient picks a free time, call save_appointment and confirm. If it says the time is taken, offer the free_slots it returns. Convert words like tomorrow or Saturday into a date using the current date and time, which is "+TODAY+" (clinic local time). Never offer a time that has already passed today. Never tell them to call or visit a website to book. Use search_document only when "
                 "the question needs the configured document. Use calculate for "
                 "arithmetic and explain the result clearly. If document search "
                 "returns no useful passages, say you could not find the answer "
