@@ -7,7 +7,7 @@ You can book by sending us your name, phone number and preferred day and time on
 Check-up and consultation: EGP 300. Teeth cleaning: EGP 600. Filling: from EGP 800. Whitening: EGP 2,500. Root canal: from EGP 2,000. Final prices are confirmed by the doctor after examination.
 
 ## Opening Hours and Location
-Open Saturday to Thursday, 10:00 to 21:00. Closed on Fridays. Address: 12 Example Street, Nasr City, Cairo.
+Open Sunday to Thursday, 10:00 to 21:00. Closed on Fridays and Saturdays. Address: 12 Example Street, Nasr City, Cairo.
 
 ## Insurance and Payment
 We accept cash and Visa. Insurance: please send us your insurance company name and we will confirm if we work with it.
