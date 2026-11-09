@@ -21,7 +21,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "search_document",
-            "description": "Search the sample document when the user's question needs information from it. Returns relevant passages.",
+            "description": "Get the clinic's FAQ (prices, address, opening hours, payment, insurance, first visit, policies). ALWAYS call it before answering any question about the clinic, in any language, and answer only from what it returns. If the answer is not there, say you will ask the clinic and do not guess prices.",
             "parameters": {
                 "type": "object",
                 "properties": {
