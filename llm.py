@@ -8,13 +8,19 @@ from dotenv import load_dotenv
 from calculator import calculate
 from conversation_store import add_exchange, clear_history, get_memory, get_name, save_summary, est_tokens
 from document_search import search_document
-from appointments import save_appointment, check_free_slots, now, get_patient, set_patient, my_appointments, cancel_appointment, move_appointment
+from appointments import save_appointment, check_free_slots, now, get_patient, set_patient, my_appointments, cancel_appointment, move_appointment, create_handoff
 
 load_dotenv(override=True)
 
 url = os.environ.get("LLM_BASE_URL")
 key = os.environ.get("LLM_API_KEY")
 model = os.environ.get("LLM_MODEL")
+
+import re
+URGENT_RE = re.compile(
+    r"(pain|hurts|ache|swell|swollen|bleed|emergency|urgent|ألم|الم|وجع|بيوجع|بتوجع|موجوع|ورم|تورم|نزيف|بينزف|طوارئ|طارئ)",
+    re.IGNORECASE,
+)
 
 TOOLS = [
     {
@@ -85,6 +91,19 @@ TOOLS = [
                     "time": {"type": "string", "description": "HH:MM, 24h, one of the free slots"},
                 },
                 "required": ["name", "phone", "date", "time"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "request_human_help",
+            "description": "Alert the clinic staff so a real person contacts the patient. Use it for: pain, swelling, bleeding or any medical worry; an angry or upset patient; a complaint; a refund or money dispute; the patient asks for a human; or anything you cannot answer from the FAQ or tools.",
+            "parameters": {
+                "type": "object",
+                "properties": {"reason": {"type": "string", "description": "One short sentence for the staff: what the patient needs."}},
+                "required": ["reason"],
                 "additionalProperties": False,
             },
         },
@@ -196,6 +215,9 @@ def guarded_tool(tool_name, arguments, recent_user_text, user_id):
     if tool_name == "get_patient_profile":
         return get_patient(user_id)
 
+    if tool_name == "request_human_help":
+        return create_handoff(user_id, arguments.get("reason") or "patient needs a person", recent_user_text[-300:])
+
     if tool_name == "cancel_appointment":
         return cancel_appointment(user_id, arguments.get("appointment_id"))
 
@@ -281,6 +303,15 @@ def llm_answer(message: str, user_id: int) -> str:
         "Content-Type": "application/json",
         "Authorization": f"Bearer {key}",
     }
+    auto_alert = ""
+    if URGENT_RE.search(message):
+        r_ = create_handoff(user_id, "URGENT keyword in patient message (pain/swelling/bleeding/emergency)", message, urgent=True)
+        auto_alert = (
+            " IMPORTANT: the patient's message mentions pain, swelling, bleeding or an emergency. "
+            "Clinic staff were ALREADY alerted automatically. Reply calmly, say a staff member will contact them"
+            + (", and give this clinic phone number: " + r_["clinic_phone"] if r_.get("clinic_phone") else "")
+            + ". Give no medical advice."
+        )
     summary, recent, older = get_memory(user_id)
     # messages not yet folded into the summary are still sent, so nothing falls into a gap
     history = [{"role": m["role"], "content": m["content"]} for m in (older + recent)]
@@ -305,13 +336,13 @@ def llm_answer(message: str, user_id: int) -> str:
                 ("EARLIER IN THIS CONVERSATION (short summary, may be incomplete; bookings and the patient profile always come from the tools, not from this summary): " + summary + "\n\n" if summary else "") +
                 "You are the WhatsApp/Telegram assistant of a dental clinic. Reply in "
                 "the same language and dialect as the patient (Egyptian Arabic or "
-                "English), in short friendly messages. FORMATTING RULES (the chat does not render markdown): write plain text only. NEVER use tables, bullet tables, pipes (|), asterisks, hashes or code. Keep replies short (1 to 4 short lines). When listing free times, use the free_summary text from check_free_slots (like 10:00-18:30, 19:30-20:30), never a long list of every slot; then ask which time suits. PRIVACY: never show, repeat or summarise bookings, names or phone numbers of any other patient; you can only confirm the booking you just made for this patient. Say a booking is done ONLY after save_appointment returned status saved; before that, never say it is booked. BOOKING QUESTIONS: if the patient asks whether they have a booking, or when it is, ALWAYS call get_my_appointments and answer only from its result; never answer from memory or guess. Mention only 'upcoming' bookings. If there are none but 'recent_past' exists, say they HAD that booking (already passed) and offer a new one. Never mention older bookings unless the patient asks about previous bookings (then call it with include_history true). CANCEL/MOVE: to cancel or move, first call get_my_appointments, show the patient which booking (date and time), ask 'Cancel it?' (or for a move: check the new time with check_free_slots and ask 'Move it to NEWTIME?'), and call cancel_appointment / move_appointment ONLY after the patient says yes. Say it is cancelled or moved only after the tool returned cancelled or moved. You can only change this patient's own upcoming bookings. PATIENT PROFILE: at the start of a new conversation call get_patient_profile. If none is saved, politely ask for the full name and phone number once, then call save_patient_profile. When the patient wants to book, call get_patient_profile and ask: 'Shall I book it under NAME, phone PHONE, or do you want to change them?' Book only after the patient confirms; if they give new details, call save_patient_profile with them first. Never invent or reuse details that are not in the saved profile. Never give medical advice or "
+                "English), in short friendly messages. FORMATTING RULES (the chat does not render markdown): write plain text only. NEVER use tables, bullet tables, pipes (|), asterisks, hashes or code. Keep replies short (1 to 4 short lines). When listing free times, use the free_summary text from check_free_slots (like 10:00-18:30, 19:30-20:30), never a long list of every slot; then ask which time suits. PRIVACY: never show, repeat or summarise bookings, names or phone numbers of any other patient; you can only confirm the booking you just made for this patient. Say a booking is done ONLY after save_appointment returned status saved; before that, never say it is booked. BOOKING QUESTIONS: if the patient asks whether they have a booking, or when it is, ALWAYS call get_my_appointments and answer only from its result; never answer from memory or guess. Mention only 'upcoming' bookings. If there are none but 'recent_past' exists, say they HAD that booking (already passed) and offer a new one. Never mention older bookings unless the patient asks about previous bookings (then call it with include_history true). CANCEL/MOVE: to cancel or move, first call get_my_appointments, show the patient which booking (date and time), ask 'Cancel it?' (or for a move: check the new time with check_free_slots and ask 'Move it to NEWTIME?'), and call cancel_appointment / move_appointment ONLY after the patient says yes. Say it is cancelled or moved only after the tool returned cancelled or moved. You can only change this patient's own upcoming bookings. HUMAN HELP: for pain, swelling, bleeding, an angry or upset patient, a complaint, a money dispute, a request for a human, or anything you cannot answer, call request_human_help with a short reason. After it returns, tell the patient warmly that a staff member will contact them; if clinic_phone is not empty and it is a medical worry, also give that number. Never promise a time. PATIENT PROFILE: at the start of a new conversation call get_patient_profile. If none is saved, politely ask for the full name and phone number once, then call save_patient_profile. When the patient wants to book, call get_patient_profile and ask: 'Shall I book it under NAME, phone PHONE, or do you want to change them?' Book only after the patient confirms; if they give new details, call save_patient_profile with them first. Never invent or reuse details that are not in the saved profile. Never give medical advice or "
                 "diagnoses; for pain, swelling or bleeding tell the patient to call "
                 "the clinic. To book an appointment, ask the patient for their full name, phone number and preferred day (one or two questions at a time). Always call check_free_slots for that day (pass around_time when the patient names a time) and offer only free times. If requested_time_is_free is true, offer exactly that time; otherwise offer closest_free_slots. Never work out times yourself. When the patient picks a free time, call save_appointment and confirm. If it says the time is taken, offer the free_slots it returns. Convert words like tomorrow or Saturday into a date using the current date and time, which is "+TODAY+" (clinic local time). Never offer a time that has already passed today. Never tell them to call or visit a website to book. Use search_document only when "
                 "the question needs the configured document. Use calculate for "
                 "arithmetic and explain the result clearly. If document search "
                 "returns no useful passages, say you could not find the answer "
-                "in the document instead of making it up." + name_instruction
+                "in the document instead of making it up." + name_instruction + auto_alert
             ),
         },
     ] + history + [{"role": "user", "content": message}]
