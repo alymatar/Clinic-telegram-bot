@@ -6,6 +6,16 @@ from pathlib import Path
 
 load_dotenv(override=True)
 DB = Path(__file__).with_name("clinic.sqlite3")
+def now():
+    """Current time in the clinic's timezone (CLINIC_TIMEZONE in .env, default Cairo)."""
+    name = os.getenv("CLINIC_TIMEZONE", "Africa/Cairo").strip()
+    try:
+        from zoneinfo import ZoneInfo
+        return datetime.now(ZoneInfo(name)).replace(tzinfo=None)
+    except Exception:   # tzdata missing on Windows: pip install tzdata
+        return datetime.now()
+
+
 DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 
 
@@ -59,16 +69,16 @@ def check_free_slots(day):
         d = _parse_day(day)
     except ValueError as e:
         return {"status": "error", "message": str(e)}
-    if d < date_cls.today():
+    if d < now().date():
         return {"status": "error", "message": "that date is in the past"}
     if d.weekday() in _settings()[3]:
         return {"status": "closed", "message": f"The clinic is closed on {d.strftime('%A')}s."}
     with _conn() as c:
         taken = {r[0] for r in c.execute("SELECT slot FROM bookings WHERE day=?", (d.isoformat(),))}
     free = [s for s in _all_slots() if s not in taken]
-    if d == date_cls.today():
-        now = datetime.now().strftime("%H:%M")
-        free = [s for s in free if s > now]
+    if d == now().date():
+        t_now = now().strftime("%H:%M")
+        free = [s for s in free if s > t_now]
     return {"status": "ok", "date": d.isoformat(), "free_slots": free}
 
 
@@ -94,7 +104,7 @@ def save_appointment(name, phone, day, time):
             cur = c.execute(
                 "INSERT INTO bookings (name, phone, day, slot, created) VALUES (?,?,?,?,?)",
                 (name.strip(), phone.strip(), free["date"], slot,
-                 datetime.now().isoformat(timespec="seconds")))
+                 now().isoformat(timespec="seconds")))
     except sqlite3.IntegrityError:   # someone booked the same slot a moment ago
         return {"status": "not_saved", "reason": "that time was just taken",
                 "free_slots": check_free_slots(day).get("free_slots", [])}
