@@ -16,9 +16,18 @@ def _conn():
 
 def save_appointment(name, phone, time):
     """Save one booking. All three values are required text."""
-    for label, v in (("name", name), ("phone", phone), ("time", time)):
-        if not isinstance(v, str) or not v.strip():
-            raise ValueError(f"{label} is required")
+    missing = [
+        label
+        for label, v in (("name", name), ("phone", phone), ("time", time))
+        if not isinstance(v, str) or not v.strip()
+    ]
+    if missing:
+        # Not saved. Tell the model what is missing so it asks the patient.
+        return {
+            "status": "not_saved",
+            "missing": missing,
+            "instruction": "Ask the patient for the missing details, then call save_appointment again.",
+        }
     with _conn() as c:
         cur = c.execute(
             "INSERT INTO appointments (name, phone, time, created) VALUES (?,?,?,?)",
