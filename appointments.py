@@ -63,6 +63,24 @@ def _all_slots():
     return out
 
 
+def _ranges(slots):
+    """['10:00','10:30','11:00','12:00'] -> '10:00-11:00, 12:00' (short, readable)."""
+    if not slots:
+        return ""
+    step = _settings()[2]
+    mins = [int(s[:2]) * 60 + int(s[3:]) for s in slots]
+    groups, start, prev = [], mins[0], mins[0]
+    for m in mins[1:] + [None]:
+        if m is not None and m - prev == step:
+            prev = m
+            continue
+        f = lambda x: f"{x // 60:02d}:{x % 60:02d}"
+        groups.append(f(start) if start == prev else f"{f(start)}-{f(prev)}")
+        if m is not None:
+            start = prev = m
+    return ", ".join(groups)
+
+
 def check_free_slots(day, around=None):
     """Free appointment times for one day (YYYY-MM-DD). If `around` (HH:MM) is given,
     also return the free slots sorted by distance from that time, so the AI never
@@ -81,7 +99,8 @@ def check_free_slots(day, around=None):
     if d == now().date():
         t_now = now().strftime("%H:%M")
         free = [s for s in free if s > t_now]
-    out = {"status": "ok", "date": d.isoformat(), "free_slots": free}
+    out = {"status": "ok", "date": d.isoformat(), "free_slots": free,
+           "free_summary": _ranges(free)}
     if around:
         try:
             h, m = str(around).strip().split(":")
