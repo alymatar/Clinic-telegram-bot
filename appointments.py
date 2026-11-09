@@ -41,6 +41,10 @@ def _conn():
         name TEXT NOT NULL, phone TEXT NOT NULL,
         day TEXT NOT NULL, slot TEXT NOT NULL, created TEXT NOT NULL,
         UNIQUE(day, slot))""")   # the database itself refuses two bookings at the same time
+    c.execute("""CREATE TABLE IF NOT EXISTS handoffs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, name TEXT, phone TEXT,
+        reason TEXT NOT NULL, last_message TEXT, urgent INTEGER NOT NULL DEFAULT 0,
+        created TEXT NOT NULL, notified INTEGER NOT NULL DEFAULT 0)""")
     c.execute("""CREATE TABLE IF NOT EXISTS patients (
         user_id TEXT PRIMARY KEY, name TEXT NOT NULL, phone TEXT NOT NULL, updated TEXT NOT NULL)""")
     return c
@@ -151,6 +155,40 @@ def move_appointment(user_id, appointment_id, new_date, new_time):
         return {"status": "not_done", "reason": "that time was just taken"}
     return {"status": "moved", "appointment_id": row[0], "old": {"date": row[3], "time": row[4]},
             "new": {"date": free["date"], "time": slot}}
+
+
+def create_handoff(user_id, reason, last_message="", urgent=False):
+    """Ask a human to take over. The bot sends the staff notification (see bot.py)."""
+    prof = get_patient(user_id)
+    name = prof.get("name") if prof.get("status") == "found" else None
+    phone = prof.get("phone") if prof.get("status") == "found" else None
+    with _conn() as c:
+        # do not alert staff twice for the same patient within 10 minutes
+        recent = c.execute(
+            "SELECT created FROM handoffs WHERE user_id=? ORDER BY id DESC LIMIT 1", (str(user_id),)
+        ).fetchone()
+        if recent and (now() - datetime.fromisoformat(recent[0])) < timedelta(minutes=10):
+            return {"status": "already_notified", "clinic_phone": os.getenv("CLINIC_PHONE", "").strip()}
+        c.execute(
+            "INSERT INTO handoffs (user_id,name,phone,reason,last_message,urgent,created) VALUES (?,?,?,?,?,?,?)",
+            (str(user_id), name, phone, str(reason)[:300], str(last_message)[:500], 1 if urgent else 0,
+             now().isoformat(timespec="seconds")),
+        )
+    return {"status": "staff_notified", "clinic_phone": os.getenv("CLINIC_PHONE", "").strip(),
+            "profile_known": bool(name)}
+
+
+def pending_handoffs():
+    with _conn() as c:
+        rows = c.execute(
+            "SELECT id,user_id,name,phone,reason,last_message,urgent,created FROM handoffs WHERE notified=0 ORDER BY id"
+        ).fetchall()
+    return [dict(zip(("id", "user_id", "name", "phone", "reason", "last_message", "urgent", "created"), r)) for r in rows]
+
+
+def mark_handoff_notified(handoff_id):
+    with _conn() as c:
+        c.execute("UPDATE handoffs SET notified=1 WHERE id=?", (handoff_id,))
 
 
 def _parse_day(day):
