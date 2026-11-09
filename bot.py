@@ -102,6 +102,20 @@ async def notify_staff(context):
             log.exception("STAFF NOTIFY ERROR (will retry on the next message)")
 
 
+async def non_text_messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Voice notes, photos, stickers, files: not supported yet, so say so instead of staying silent."""
+    allowed_user = context.bot_data["allowed_user_id"]
+    if not is_authorized(update, allowed_user):
+        return
+    message = update.message
+    if message is None:
+        return
+    await message.reply_text(
+        "\u0645\u0639\u0644\u0634\u060c \u0623\u0646\u0627 \u0628\u0642\u062f\u0631 \u0623\u0642\u0631\u0623 \u0627\u0644\u0631\u0633\u0627\u0626\u0644 \u0627\u0644\u0646\u0635\u064a\u0629 \u0628\u0633. \u0645\u0645\u0643\u0646 \u062a\u0643\u062a\u0628\u0644\u064a \u0631\u0633\u0627\u0644\u062a\u0643\u061f\n"
+        "Sorry, I can only read text messages for now. Could you please type your message?"
+    )
+
+
 async def reset_conversation(update: Update, context: ContextTypes.DEFAULT_TYPE):
     allowed_user = context.bot_data["allowed_user_id"]
     if not is_authorized(update, allowed_user):
@@ -182,6 +196,7 @@ def main():
     application.add_handler(CommandHandler("start", start))
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, llm_messages))
     application.add_handler(CommandHandler("reset", reset_conversation))
+    application.add_handler(MessageHandler(~filters.TEXT & ~filters.COMMAND & ~filters.StatusUpdate.ALL, non_text_messages))
     application.add_handler(CommandHandler("name", set_user_name))
     application.run_polling(bootstrap_retries=3)
 
