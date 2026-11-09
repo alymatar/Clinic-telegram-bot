@@ -70,23 +70,39 @@ def set_patient(user_id, name, phone):
     return {"status": "saved_profile", "name": name, "phone": phone}
 
 
-def my_appointments(user_id):
-    """Upcoming bookings of THIS chat's patient only (matched by the saved profile phone)."""
+def my_appointments(user_id, include_history=False):
+    """This patient's bookings, sorted by the clinic's current time:
+    - upcoming: bookings that have not started yet (always returned)
+    - recent_past: started less than 24 hours ago (returned ONLY if there is nothing upcoming)
+    - history: older bookings (returned ONLY when include_history is true)"""
     prof = get_patient(user_id)
     if prof.get("status") != "found":
         return {"status": "no_profile", "note": "No saved profile, so no bookings can be looked up. Ask for name and phone."}
     digits = "".join(ch for ch in prof["phone"] if ch.isdigit())[-7:]
-    today = now().date().isoformat()
     with _conn() as c:
-        rows = c.execute(
-            "SELECT id, day, slot, phone FROM bookings WHERE day >= ? ORDER BY day, slot", (today,)
-        ).fetchall()
-    mine = [
-        {"appointment_id": r[0], "date": r[1], "time": r[2]}
-        for r in rows
-        if "".join(ch for ch in r[3] if ch.isdigit())[-7:] == digits
-    ]
-    return {"status": "ok", "name": prof["name"], "upcoming": mine, "count": len(mine)}
+        rows = c.execute("SELECT id, day, slot, phone FROM bookings ORDER BY day, slot").fetchall()
+    t_now = now()
+    upcoming, recent, older = [], [], []
+    for r in rows:
+        if "".join(ch for ch in r[3] if ch.isdigit())[-7:] != digits:
+            continue
+        item = {"appointment_id": r[0], "date": r[1], "time": r[2]}
+        when = datetime.strptime(f"{r[1]} {r[2]}", "%Y-%m-%d %H:%M")
+        if when >= t_now:
+            upcoming.append(item)
+        elif t_now - when < timedelta(hours=24):
+            recent.append(item)
+        else:
+            older.append(item)
+    out = {"status": "ok", "name": prof["name"], "upcoming": upcoming}
+    if not upcoming and recent:
+        out["recent_past"] = recent
+        out["note"] = "No upcoming bookings. Say the patient HAD the booking(s) in recent_past (already passed) and offer a new one."
+    if not upcoming and not recent:
+        out["note"] = "No upcoming or recent bookings. Do not mention older ones unless the patient asks about past bookings."
+    if include_history:
+        out["history"] = older[-10:]
+    return out
 
 
 def _parse_day(day):
