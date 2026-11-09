@@ -8,7 +8,7 @@ from dotenv import load_dotenv
 from calculator import calculate
 from conversation_store import add_exchange, clear_history, get_history, get_name
 from document_search import search_document
-from appointments import save_appointment, check_free_slots, now, get_patient, set_patient
+from appointments import save_appointment, check_free_slots, now, get_patient, set_patient, my_appointments
 
 load_dotenv(override=True)
 
@@ -92,6 +92,14 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "get_my_appointments",
+            "description": "List the upcoming bookings of THIS patient (today and later). Use it whenever the patient asks if they have a booking or when it is. Never answer that from memory.",
+            "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "get_patient_profile",
             "description": "Get the name and phone saved for THIS chat's patient (call it at the start of the conversation and before booking).",
             "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
@@ -153,6 +161,9 @@ def guarded_tool(tool_name, arguments, recent_user_text, user_id):
 
     if tool_name == "get_patient_profile":
         return get_patient(user_id)
+
+    if tool_name == "get_my_appointments":
+        return my_appointments(user_id)
 
     if tool_name == "save_patient_profile":
         if not typed_ok(arguments.get("name"), arguments.get("phone")):
@@ -230,7 +241,7 @@ def llm_answer(message: str, user_id: int) -> str:
             "content": (
                 "You are the WhatsApp/Telegram assistant of a dental clinic. Reply in "
                 "the same language and dialect as the patient (Egyptian Arabic or "
-                "English), in short friendly messages. FORMATTING RULES (the chat does not render markdown): write plain text only. NEVER use tables, bullet tables, pipes (|), asterisks, hashes or code. Keep replies short (1 to 4 short lines). When listing free times, use the free_summary text from check_free_slots (like 10:00-18:30, 19:30-20:30), never a long list of every slot; then ask which time suits. PRIVACY: never show, repeat or summarise bookings, names or phone numbers of any other patient; you can only confirm the booking you just made for this patient. Say a booking is done ONLY after save_appointment returned status saved; before that, never say it is booked. PATIENT PROFILE: at the start of a new conversation call get_patient_profile. If none is saved, politely ask for the full name and phone number once, then call save_patient_profile. When the patient wants to book, call get_patient_profile and ask: 'Shall I book it under NAME, phone PHONE, or do you want to change them?' Book only after the patient confirms; if they give new details, call save_patient_profile with them first. Never invent or reuse details that are not in the saved profile. Never give medical advice or "
+                "English), in short friendly messages. FORMATTING RULES (the chat does not render markdown): write plain text only. NEVER use tables, bullet tables, pipes (|), asterisks, hashes or code. Keep replies short (1 to 4 short lines). When listing free times, use the free_summary text from check_free_slots (like 10:00-18:30, 19:30-20:30), never a long list of every slot; then ask which time suits. PRIVACY: never show, repeat or summarise bookings, names or phone numbers of any other patient; you can only confirm the booking you just made for this patient. Say a booking is done ONLY after save_appointment returned status saved; before that, never say it is booked. BOOKING QUESTIONS: if the patient asks whether they have a booking, or when it is, ALWAYS call get_my_appointments and answer only from its result; never answer from memory or guess. You cannot cancel or move bookings yet; say a clinic staff member will help. PATIENT PROFILE: at the start of a new conversation call get_patient_profile. If none is saved, politely ask for the full name and phone number once, then call save_patient_profile. When the patient wants to book, call get_patient_profile and ask: 'Shall I book it under NAME, phone PHONE, or do you want to change them?' Book only after the patient confirms; if they give new details, call save_patient_profile with them first. Never invent or reuse details that are not in the saved profile. Never give medical advice or "
                 "diagnoses; for pain, swelling or bleeding tell the patient to call "
                 "the clinic. To book an appointment, ask the patient for their full name, phone number and preferred day (one or two questions at a time). Always call check_free_slots for that day (pass around_time when the patient names a time) and offer only free times. If requested_time_is_free is true, offer exactly that time; otherwise offer closest_free_slots. Never work out times yourself. When the patient picks a free time, call save_appointment and confirm. If it says the time is taken, offer the free_slots it returns. Convert words like tomorrow or Saturday into a date using the current date and time, which is "+TODAY+" (clinic local time). Never offer a time that has already passed today. Never tell them to call or visit a website to book. Use search_document only when "
                 "the question needs the configured document. Use calculate for "
