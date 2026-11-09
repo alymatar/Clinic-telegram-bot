@@ -41,6 +41,9 @@ def _conn():
         name TEXT NOT NULL, phone TEXT NOT NULL,
         day TEXT NOT NULL, slot TEXT NOT NULL, created TEXT NOT NULL,
         UNIQUE(day, slot))""")   # the database itself refuses two bookings at the same time
+    c.execute("""CREATE TABLE IF NOT EXISTS reminders_sent (
+        booking_id INTEGER NOT NULL, day TEXT NOT NULL, slot TEXT NOT NULL,
+        sent TEXT NOT NULL, PRIMARY KEY (booking_id, day, slot))""")
     c.execute("""CREATE TABLE IF NOT EXISTS handoffs (
         id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, name TEXT, phone TEXT,
         reason TEXT NOT NULL, last_message TEXT, urgent INTEGER NOT NULL DEFAULT 0,
@@ -150,7 +153,7 @@ def move_appointment(user_id, appointment_id, new_date, new_time):
                 "free_slots": free["free_slots"], "free_summary": free.get("free_summary", "")}
     try:
         with _conn() as c:
-            c.execute("UPDATE bookings SET day=?, slot=? WHERE id=?", (free["date"], slot, row[0]))
+            c.execute("UPDATE bookings SET day=?, slot=?, created=? WHERE id=?", (free["date"], slot, now().isoformat(timespec="seconds"), row[0]))
     except sqlite3.IntegrityError:
         return {"status": "not_done", "reason": "that time was just taken"}
     return {"status": "moved", "appointment_id": row[0], "old": {"date": row[3], "time": row[4]},
@@ -176,6 +179,50 @@ def create_handoff(user_id, reason, last_message="", urgent=False):
         )
     return {"status": "staff_notified", "clinic_phone": os.getenv("CLINIC_PHONE", "").strip(),
             "profile_known": bool(name)}
+
+
+def due_reminders():
+    """Bookings that start within REMINDER_HOURS (default 24) and have not been reminded.
+    A booking made INSIDE that window is not reminded (the patient just booked it).
+    Each item includes the telegram user_id of the patient (matched by the last 7 phone digits)."""
+    if os.getenv("REMINDERS_ENABLED", "1").strip().lower() in ("0", "off", "no", "false"):
+        return []
+    try:
+        hours = float(os.getenv("REMINDER_HOURS", "24"))
+    except ValueError:
+        hours = 24.0
+    t_now = now()
+    out = []
+    with _conn() as c:
+        rows = c.execute("SELECT id, name, phone, day, slot, created FROM bookings").fetchall()
+        sent = {(r[0], r[1], r[2]) for r in c.execute("SELECT booking_id, day, slot FROM reminders_sent")}
+        pats = c.execute("SELECT user_id, phone FROM patients").fetchall()
+    by_digits = {}
+    for uid, ph in pats:
+        by_digits[("".join(ch for ch in (ph or "") if ch.isdigit()))[-7:]] = uid
+    for bid, name, phone, day, slot, created in rows:
+        if (bid, day, slot) in sent:
+            continue
+        when = datetime.strptime(f"{day} {slot}", "%Y-%m-%d %H:%M")
+        if not (timedelta(0) < when - t_now <= timedelta(hours=hours)):
+            continue
+        try:
+            made = datetime.fromisoformat(created)
+        except (TypeError, ValueError):
+            made = None
+        if made and when - made <= timedelta(hours=hours):
+            continue  # booked inside the window: no reminder needed
+        uid = by_digits.get(("".join(ch for ch in phone if ch.isdigit()))[-7:])
+        if uid is None:
+            continue
+        out.append({"booking_id": bid, "user_id": uid, "name": name, "day": day, "slot": slot})
+    return out
+
+
+def mark_reminder_sent(booking_id, day, slot):
+    with _conn() as c:
+        c.execute("INSERT OR IGNORE INTO reminders_sent(booking_id,day,slot,sent) VALUES(?,?,?,?)",
+                  (booking_id, day, slot, now().isoformat(timespec="seconds")))
 
 
 def pending_handoffs():
