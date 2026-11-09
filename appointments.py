@@ -1,11 +1,27 @@
+import os
 import sqlite3
+from dotenv import load_dotenv
 from datetime import datetime, date as date_cls, timedelta
 from pathlib import Path
 
+load_dotenv(override=True)
 DB = Path(__file__).with_name("clinic.sqlite3")
-OPEN_HOUR, CLOSE_HOUR = 10, 21      # clinic hours 10:00-21:00 (change per clinic)
-SLOT_MINUTES = 30
-CLOSED_WEEKDAY = 4                  # Friday (Monday=0 ... Sunday=6)
+DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+
+
+def _settings():
+    """Read clinic hours from .env every time, so a change needs only a restart."""
+    open_h = int(os.getenv("CLINIC_OPEN_HOUR", "10"))
+    close_h = int(os.getenv("CLINIC_CLOSE_HOUR", "21"))
+    slot = int(os.getenv("CLINIC_SLOT_MINUTES", "30"))
+    closed = {
+        DAYS.index(x.strip().lower()[:3])
+        for x in os.getenv("CLINIC_CLOSED_DAYS", "fri").split(",")
+        if x.strip()
+    }
+    if not (0 <= open_h < close_h <= 24) or slot <= 0:
+        raise ValueError("Check CLINIC_OPEN_HOUR / CLINIC_CLOSE_HOUR / CLINIC_SLOT_MINUTES in .env")
+    return open_h, close_h, slot, closed
 
 
 def _conn():
@@ -27,12 +43,13 @@ def _parse_day(day):
 
 
 def _all_slots():
-    t = datetime(2000, 1, 1, OPEN_HOUR)
-    end = datetime(2000, 1, 1, CLOSE_HOUR)
+    open_h, close_h, slot, _ = _settings()
+    t = datetime(2000, 1, 1, open_h)
+    end = datetime(2000, 1, 1, close_h) if close_h < 24 else datetime(2000, 1, 2)
     out = []
     while t < end:
         out.append(t.strftime("%H:%M"))
-        t += timedelta(minutes=SLOT_MINUTES)
+        t += timedelta(minutes=slot)
     return out
 
 
@@ -44,8 +61,8 @@ def check_free_slots(day):
         return {"status": "error", "message": str(e)}
     if d < date_cls.today():
         return {"status": "error", "message": "that date is in the past"}
-    if d.weekday() == CLOSED_WEEKDAY:
-        return {"status": "closed", "message": "The clinic is closed on Fridays."}
+    if d.weekday() in _settings()[3]:
+        return {"status": "closed", "message": f"The clinic is closed on {d.strftime('%A')}s."}
     with _conn() as c:
         taken = {r[0] for r in c.execute("SELECT slot FROM bookings WHERE day=?", (d.isoformat(),))}
     free = [s for s in _all_slots() if s not in taken]
