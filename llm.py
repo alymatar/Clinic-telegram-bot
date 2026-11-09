@@ -8,7 +8,7 @@ from dotenv import load_dotenv
 from calculator import calculate
 from conversation_store import add_exchange, clear_history, get_history, get_name
 from document_search import search_document
-from appointments import save_appointment, check_free_slots, now
+from appointments import save_appointment, check_free_slots, now, get_patient, set_patient
 
 load_dotenv(override=True)
 
@@ -89,6 +89,27 @@ TOOLS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_patient_profile",
+            "description": "Get the name and phone saved for THIS chat's patient (call it at the start of the conversation and before booking).",
+            "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "save_patient_profile",
+            "description": "Save or change this patient's name and phone, only after the patient typed them.",
+            "parameters": {
+                "type": "object",
+                "properties": {"name": {"type": "string"}, "phone": {"type": "string"}},
+                "required": ["name", "phone"],
+                "additionalProperties": False,
+            },
+        },
+    },
 ]
 
 
@@ -120,19 +141,36 @@ def run_tool(tool_name, arguments):
     raise ValueError("The model requested an unknown tool")
 
 
-def guarded_tool(tool_name, arguments, recent_user_text):
+def guarded_tool(tool_name, arguments, recent_user_text, user_id):
     """Code-level safety: never save a booking with a name or phone the patient
     did not just type themselves (the AI sometimes invents or reuses old ones)."""
-    if tool_name == "save_appointment":
-        name = str(arguments.get("name") or "").strip()
-        phone_digits = "".join(c for c in str(arguments.get("phone") or "") if c.isdigit())
+    def typed_ok(name, phone):
+        phone_digits = "".join(c for c in str(phone or "") if c.isdigit())
         typed = recent_user_text.casefold()
         typed_digits = "".join(c for c in recent_user_text if c.isdigit())
-        first = name.split()[0].casefold() if name else ""
-        if not first or first not in typed or len(phone_digits) < 7 or phone_digits[-7:] not in typed_digits:
+        first = str(name or "").strip().split()[0].casefold() if str(name or "").strip() else ""
+        return bool(first) and first in typed and len(phone_digits) >= 7 and phone_digits[-7:] in typed_digits
+
+    if tool_name == "get_patient_profile":
+        return get_patient(user_id)
+
+    if tool_name == "save_patient_profile":
+        if not typed_ok(arguments.get("name"), arguments.get("phone")):
+            return {"status": "not_saved", "reason": "the patient has not typed this name and phone in this chat. Ask for them."}
+        return set_patient(user_id, arguments.get("name"), arguments.get("phone"))
+
+    if tool_name == "save_appointment":
+        prof = get_patient(user_id)
+        same_as_profile = (
+            prof.get("status") == "found"
+            and str(arguments.get("name") or "").strip().casefold() == prof["name"].casefold()
+            and "".join(c for c in str(arguments.get("phone") or "") if c.isdigit())[-7:]
+            == "".join(c for c in prof["phone"] if c.isdigit())[-7:]
+        )
+        if not (same_as_profile or typed_ok(arguments.get("name"), arguments.get("phone"))):
             return {
                 "status": "not_saved",
-                "reason": "the patient has not typed their own name and phone number in this chat. Ask them for their full name and phone number now. Do not guess and do not say the booking is done.",
+                "reason": "name/phone are not the patient's saved profile and were not typed by the patient. Call get_patient_profile, or ask the patient for the name and phone.",
             }
     return run_tool(tool_name, arguments)
 
@@ -192,7 +230,7 @@ def llm_answer(message: str, user_id: int) -> str:
             "content": (
                 "You are the WhatsApp/Telegram assistant of a dental clinic. Reply in "
                 "the same language and dialect as the patient (Egyptian Arabic or "
-                "English), in short friendly messages. FORMATTING RULES (the chat does not render markdown): write plain text only. NEVER use tables, bullet tables, pipes (|), asterisks, hashes or code. Keep replies short (1 to 4 short lines). When listing free times, use the free_summary text from check_free_slots (like 10:00-18:30, 19:30-20:30), never a long list of every slot; then ask which time suits. PRIVACY: never show, repeat or summarise bookings, names or phone numbers of any other patient; you can only confirm the booking you just made for this patient. Say a booking is done ONLY after save_appointment returned status saved; before that, never say it is booked. Always ask the patient for their name and phone number yourself before saving; never use names or numbers from earlier chats. Never give medical advice or "
+                "English), in short friendly messages. FORMATTING RULES (the chat does not render markdown): write plain text only. NEVER use tables, bullet tables, pipes (|), asterisks, hashes or code. Keep replies short (1 to 4 short lines). When listing free times, use the free_summary text from check_free_slots (like 10:00-18:30, 19:30-20:30), never a long list of every slot; then ask which time suits. PRIVACY: never show, repeat or summarise bookings, names or phone numbers of any other patient; you can only confirm the booking you just made for this patient. Say a booking is done ONLY after save_appointment returned status saved; before that, never say it is booked. PATIENT PROFILE: at the start of a new conversation call get_patient_profile. If none is saved, politely ask for the full name and phone number once, then call save_patient_profile. When the patient wants to book, call get_patient_profile and ask: 'Shall I book it under NAME, phone PHONE, or do you want to change them?' Book only after the patient confirms; if they give new details, call save_patient_profile with them first. Never invent or reuse details that are not in the saved profile. Never give medical advice or "
                 "diagnoses; for pain, swelling or bleeding tell the patient to call "
                 "the clinic. To book an appointment, ask the patient for their full name, phone number and preferred day (one or two questions at a time). Always call check_free_slots for that day (pass around_time when the patient names a time) and offer only free times. If requested_time_is_free is true, offer exactly that time; otherwise offer closest_free_slots. Never work out times yourself. When the patient picks a free time, call save_appointment and confirm. If it says the time is taken, offer the free_slots it returns. Convert words like tomorrow or Saturday into a date using the current date and time, which is "+TODAY+" (clinic local time). Never offer a time that has already passed today. Never tell them to call or visit a website to book. Use search_document only when "
                 "the question needs the configured document. Use calculate for "
@@ -223,7 +261,7 @@ def llm_answer(message: str, user_id: int) -> str:
             if not isinstance(arguments, dict):
                 raise ValueError("Tool arguments must be an object")
 
-            tool_result = guarded_tool(tool_name, arguments, recent_user_text)
+            tool_result = guarded_tool(tool_name, arguments, recent_user_text, user_id)
             messages.append(
                 {
                     "role": "tool",
