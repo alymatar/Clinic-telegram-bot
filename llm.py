@@ -1,5 +1,6 @@
 import json
 import os
+from datetime import datetime
 
 import requests
 from dotenv import load_dotenv
@@ -7,7 +8,7 @@ from dotenv import load_dotenv
 from calculator import calculate
 from conversation_store import add_exchange, clear_history, get_history, get_name
 from document_search import search_document
-from appointments import save_appointment
+from appointments import save_appointment, check_free_slots
 
 load_dotenv(override=True)
 
@@ -57,16 +58,30 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "check_free_slots",
+            "description": "List the free appointment times for one day. Call it BEFORE offering or confirming a time.",
+            "parameters": {
+                "type": "object",
+                "properties": {"date": {"type": "string", "description": "YYYY-MM-DD"}},
+                "required": ["date"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "save_appointment",
-            "description": "Save a booking ONLY after the patient has given their full name, phone number and preferred day and time.",
+            "description": "Save a booking ONLY after the patient gave full name, phone, a date and a free time.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "name": {"type": "string"},
                     "phone": {"type": "string"},
-                    "time": {"type": "string", "description": "Day and time as the patient said it"},
+                    "date": {"type": "string", "description": "YYYY-MM-DD"},
+                    "time": {"type": "string", "description": "HH:MM, 24h, one of the free slots"},
                 },
-                "required": ["name", "phone", "time"],
+                "required": ["name", "phone", "date", "time"],
                 "additionalProperties": False,
             },
         },
@@ -83,8 +98,14 @@ def run_tool(tool_name, arguments):
 
     if tool_name == "save_appointment":
         return save_appointment(
-            arguments.get("name"), arguments.get("phone"), arguments.get("time")
+            arguments.get("name"),
+            arguments.get("phone"),
+            arguments.get("date"),
+            arguments.get("time"),
         )
+
+    if tool_name == "check_free_slots":
+        return check_free_slots(arguments.get("date"))
 
     if tool_name == "calculate":
         return calculate(
@@ -139,6 +160,8 @@ def llm_answer(message: str, user_id: int) -> str:
             "when appropriate, and do not replace it based on conversation guesses."
         )
 
+    TODAY = datetime.now().strftime("%A %Y-%m-%d")
+
     messages = [
         {
             "role": "system",
@@ -147,7 +170,7 @@ def llm_answer(message: str, user_id: int) -> str:
                 "the same language and dialect as the patient (Egyptian Arabic or "
                 "English), in short friendly messages. Never give medical advice or "
                 "diagnoses; for pain, swelling or bleeding tell the patient to call "
-                "the clinic. To book an appointment, ask the patient for their full name, phone number and preferred day and time (one or two questions at a time), then call save_appointment and confirm the booking back to them. Never tell them to call or visit a website to book. Use search_document only when "
+                "the clinic. To book an appointment, ask the patient for their full name, phone number and preferred day (one or two questions at a time). Always call check_free_slots for that day and offer only free times. When the patient picks a free time, call save_appointment and confirm. If it says the time is taken, offer the free_slots it returns. Convert words like tomorrow or Saturday into a date using today's date, which is "+TODAY+". Never tell them to call or visit a website to book. Use search_document only when "
                 "the question needs the configured document. Use calculate for "
                 "arithmetic and explain the result clearly. If document search "
                 "returns no useful passages, say you could not find the answer "
