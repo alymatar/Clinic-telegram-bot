@@ -87,7 +87,13 @@ async def llm_messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def notify_staff(context):
     """Send any waiting handoff alerts to the clinic staff chat (STAFF_TELEGRAM_ID, default = the allowed user)."""
-    staff_id = int(os.getenv("STAFF_TELEGRAM_ID") or context.bot_data["allowed_user_id"])
+    raw_id = (os.getenv("STAFF_TELEGRAM_ID") or "").strip()
+    try:
+        staff_id = int(raw_id) if raw_id else int(context.bot_data["allowed_user_id"])
+    except ValueError:
+        # STAFF_TELEGRAM_ID must be a NUMBER (like 123456789), not a @username.
+        log.error("STAFF_TELEGRAM_ID=%r is not a number; alerts are sent to the allowed user instead", raw_id)
+        staff_id = int(context.bot_data["allowed_user_id"])
     for h in pending_handoffs():
         text = (
             ("URGENT - " if h["urgent"] else "")
