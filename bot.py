@@ -14,6 +14,7 @@ import logging
 import requests
 
 logging.basicConfig(level=logging.INFO)
+logging.getLogger("httpx").setLevel(logging.WARNING)  # keeps the bot token out of the logs
 log = logging.getLogger("bot")
 
 
