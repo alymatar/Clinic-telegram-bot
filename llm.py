@@ -6,7 +6,7 @@ import requests
 from dotenv import load_dotenv
 
 from calculator import calculate
-from conversation_store import add_exchange, clear_history, get_history, get_name
+from conversation_store import add_exchange, clear_history, get_memory, get_name, save_summary, est_tokens
 from document_search import search_document
 from appointments import save_appointment, check_free_slots, now, get_patient, set_patient, my_appointments, cancel_appointment, move_appointment
 
@@ -246,6 +246,27 @@ def ask_model(messages, headers):
     return result_json["choices"][0]["message"]
 
 
+def summarize(old_summary, msgs, headers):
+    """Ask the model to merge old summary + dropped messages into one short summary."""
+    text = "\n".join(f"{m['role']}: {m['content']}" for m in msgs)
+    prompt = (
+        "You keep the memory of a dental-clinic chat assistant. Merge the PREVIOUS SUMMARY "
+        "and the NEW MESSAGES into one updated summary, at most 120 words, in the language "
+        "the patient used. Keep: what the patient needs or prefers, questions asked and the "
+        "answers given, anything the clinic promised. Do NOT include phone numbers. Do NOT "
+        "list bookings (they are stored elsewhere).\n\nPREVIOUS SUMMARY:\n"
+        + (old_summary or "(none)") + "\n\nNEW MESSAGES:\n" + text
+    )
+    response = requests.post(
+        url, headers=headers,
+        json={"model": model, "temperature": 0.2, "messages": [{"role": "user", "content": prompt}]},
+        timeout=(5, 90),
+    )
+    response.raise_for_status()
+    out = response.json()["choices"][0]["message"].get("content")
+    return out.strip()[:1500] if isinstance(out, str) else ""
+
+
 def llm_answer(message: str, user_id: int) -> str:
     if not key or not key.strip():
         raise ValueError("LLM_API_KEY is required")
@@ -260,7 +281,9 @@ def llm_answer(message: str, user_id: int) -> str:
         "Content-Type": "application/json",
         "Authorization": f"Bearer {key}",
     }
-    history = get_history(user_id)
+    summary, recent, older = get_memory(user_id)
+    # messages not yet folded into the summary are still sent, so nothing falls into a gap
+    history = [{"role": m["role"], "content": m["content"]} for m in (older + recent)]
     # Only what the patient actually typed recently (used to stop invented details).
     recent_user_text = " ".join(
         str(m.get("content", "")) for m in history[-8:] if m.get("role") == "user"
@@ -279,6 +302,7 @@ def llm_answer(message: str, user_id: int) -> str:
         {
             "role": "system",
             "content": (
+                ("EARLIER IN THIS CONVERSATION (short summary, may be incomplete; bookings and the patient profile always come from the tools, not from this summary): " + summary + "\n\n" if summary else "") +
                 "You are the WhatsApp/Telegram assistant of a dental clinic. Reply in "
                 "the same language and dialect as the patient (Egyptian Arabic or "
                 "English), in short friendly messages. FORMATTING RULES (the chat does not render markdown): write plain text only. NEVER use tables, bullet tables, pipes (|), asterisks, hashes or code. Keep replies short (1 to 4 short lines). When listing free times, use the free_summary text from check_free_slots (like 10:00-18:30, 19:30-20:30), never a long list of every slot; then ask which time suits. PRIVACY: never show, repeat or summarise bookings, names or phone numbers of any other patient; you can only confirm the booking you just made for this patient. Say a booking is done ONLY after save_appointment returned status saved; before that, never say it is booked. BOOKING QUESTIONS: if the patient asks whether they have a booking, or when it is, ALWAYS call get_my_appointments and answer only from its result; never answer from memory or guess. Mention only 'upcoming' bookings. If there are none but 'recent_past' exists, say they HAD that booking (already passed) and offer a new one. Never mention older bookings unless the patient asks about previous bookings (then call it with include_history true). CANCEL/MOVE: to cancel or move, first call get_my_appointments, show the patient which booking (date and time), ask 'Cancel it?' (or for a move: check the new time with check_free_slots and ask 'Move it to NEWTIME?'), and call cancel_appointment / move_appointment ONLY after the patient says yes. Say it is cancelled or moved only after the tool returned cancelled or moved. You can only change this patient's own upcoming bookings. PATIENT PROFILE: at the start of a new conversation call get_patient_profile. If none is saved, politely ask for the full name and phone number once, then call save_patient_profile. When the patient wants to book, call get_patient_profile and ask: 'Shall I book it under NAME, phone PHONE, or do you want to change them?' Book only after the patient confirms; if they give new details, call save_patient_profile with them first. Never invent or reuse details that are not in the saved profile. Never give medical advice or "
@@ -327,6 +351,16 @@ def llm_answer(message: str, user_id: int) -> str:
         raise ValueError("The model returned an empty or invalid answer")
 
     add_exchange(user_id, message, answer)
+    # Fold messages that no longer fit in the token budget into the rolling summary.
+    # A failure here never breaks the answer: it is retried on the next message.
+    try:
+        if older and (len(older) >= 4 or sum(est_tokens(m["content"]) for m in older) >= 400):
+            new_summary = summarize(summary, older, headers)
+            if new_summary:
+                save_summary(user_id, new_summary, older[-1]["id"])
+    except Exception:
+        import logging
+        logging.getLogger("bot").exception("SUMMARY ERROR (will retry next message)")
     return answer
 
 
