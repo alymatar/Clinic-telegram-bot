@@ -9,7 +9,7 @@ from telegram.ext import (
 from config import load_config
 from llm import llm_answer, clear_memory
 from conversation_store import save_name
-from appointments import pending_handoffs, mark_handoff_notified
+from appointments import pending_handoffs, mark_handoff_notified, due_reminders, mark_reminder_sent
 import os
 import asyncio
 import logging
@@ -136,6 +136,33 @@ async def set_user_name(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await message.reply_text("I\u2019ll remember that name.")
 
 
+async def reminder_loop(application):
+    """Every few minutes: send a reminder to patients whose appointment is within REMINDER_HOURS."""
+    await asyncio.sleep(20)
+    while True:
+        try:
+            for r in due_reminders():
+                text = (
+                    f"\u062a\u0630\u0643\u064a\u0631: \u0639\u0646\u062f\u0643 \u0645\u0639\u0627\u062f \u0641\u064a \u0627\u0644\u0639\u064a\u0627\u062f\u0629 {r['day']} \u0627\u0644\u0633\u0627\u0639\u0629 {r['slot']}. "
+                    "\u0644\u0648 \u0645\u062d\u062a\u0627\u062c \u062a\u0644\u063a\u064a \u0623\u0648 \u062a\u063a\u064a\u0631 \u0627\u0644\u0645\u0639\u0627\u062f \u0627\u0643\u062a\u0628\u0644\u064a.\n"
+                    f"Reminder: you have an appointment at the clinic on {r['day']} at {r['slot']}. "
+                    "If you need to cancel or move it, just write to me."
+                )
+                try:
+                    await application.bot.send_message(chat_id=int(r["user_id"]), text=text)
+                    mark_reminder_sent(r["booking_id"], r["day"], r["slot"])
+                    log.info("reminder sent for booking %s", r["booking_id"])
+                except Exception:
+                    log.exception("REMINDER SEND ERROR (will retry)")
+        except Exception:
+            log.exception("REMINDER LOOP ERROR")
+        await asyncio.sleep(300)
+
+
+async def _post_init(application):
+    application.bot_data["reminder_task"] = asyncio.create_task(reminder_loop(application))
+
+
 def main():
     config = load_config()
     import os
@@ -150,7 +177,7 @@ def main():
     proxy = os.getenv("TELEGRAM_PROXY", "").strip()
     if proxy:  # example: http://127.0.0.1:10809 or socks5://127.0.0.1:1080
         builder = builder.proxy(proxy).get_updates_proxy(proxy)
-    application = builder.build()
+    application = builder.post_init(_post_init).build()
     application.bot_data["allowed_user_id"] = config["allowed_user_id"]
     application.add_handler(CommandHandler("start", start))
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, llm_messages))
