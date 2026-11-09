@@ -70,6 +70,25 @@ def set_patient(user_id, name, phone):
     return {"status": "saved_profile", "name": name, "phone": phone}
 
 
+def my_appointments(user_id):
+    """Upcoming bookings of THIS chat's patient only (matched by the saved profile phone)."""
+    prof = get_patient(user_id)
+    if prof.get("status") != "found":
+        return {"status": "no_profile", "note": "No saved profile, so no bookings can be looked up. Ask for name and phone."}
+    digits = "".join(ch for ch in prof["phone"] if ch.isdigit())[-7:]
+    today = now().date().isoformat()
+    with _conn() as c:
+        rows = c.execute(
+            "SELECT id, day, slot, phone FROM bookings WHERE day >= ? ORDER BY day, slot", (today,)
+        ).fetchall()
+    mine = [
+        {"appointment_id": r[0], "date": r[1], "time": r[2]}
+        for r in rows
+        if "".join(ch for ch in r[3] if ch.isdigit())[-7:] == digits
+    ]
+    return {"status": "ok", "name": prof["name"], "upcoming": mine, "count": len(mine)}
+
+
 def _parse_day(day):
     try:
         d = datetime.strptime(str(day).strip(), "%Y-%m-%d").date()
