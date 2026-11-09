@@ -41,7 +41,33 @@ def _conn():
         name TEXT NOT NULL, phone TEXT NOT NULL,
         day TEXT NOT NULL, slot TEXT NOT NULL, created TEXT NOT NULL,
         UNIQUE(day, slot))""")   # the database itself refuses two bookings at the same time
+    c.execute("""CREATE TABLE IF NOT EXISTS patients (
+        user_id TEXT PRIMARY KEY, name TEXT NOT NULL, phone TEXT NOT NULL, updated TEXT NOT NULL)""")
     return c
+
+
+def get_patient(user_id):
+    """The saved name and phone of this chat's patient (or none)."""
+    with _conn() as c:
+        row = c.execute("SELECT name, phone FROM patients WHERE user_id=?", (str(user_id),)).fetchone()
+    if not row:
+        return {"status": "none", "note": "No saved profile yet. Ask the patient for full name and phone."}
+    return {"status": "found", "name": row[0], "phone": row[1]}
+
+
+def set_patient(user_id, name, phone):
+    name = str(name or "").strip()
+    phone = str(phone or "").strip()
+    if len(name) < 2 or sum(ch.isdigit() for ch in phone) < 7:
+        return {"status": "not_saved", "reason": "need a full name and a phone number with at least 7 digits"}
+    with _conn() as c:
+        c.execute(
+            "INSERT INTO patients(user_id,name,phone,updated) VALUES(?,?,?,?) "
+            "ON CONFLICT(user_id) DO UPDATE SET name=excluded.name, phone=excluded.phone, updated=excluded.updated",
+            (str(user_id), name, phone, now().isoformat(timespec="seconds")),
+        )
+    c.close()
+    return {"status": "saved_profile", "name": name, "phone": phone}
 
 
 def _parse_day(day):
