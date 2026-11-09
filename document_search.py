@@ -22,6 +22,13 @@ def search_document(query):
         return []
 
     paragraphs = read_file(document_path)
+
+    # Small FAQ (a clinic's FAQ is usually short): hand the model the WHOLE thing.
+    # The model understands Arabic and English, so no keyword matching is needed
+    # and a question in any language or dialect finds its answer.
+    if sum(len(p) for p in paragraphs) <= 8000:
+        return paragraphs
+
     query_words = []
     for word in re.findall(r"\b\w+\b", query.lower()):
         if len(word) >= 3:
