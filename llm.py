@@ -62,7 +62,10 @@ TOOLS = [
             "description": "List the free appointment times for one day. Call it BEFORE offering or confirming a time.",
             "parameters": {
                 "type": "object",
-                "properties": {"date": {"type": "string", "description": "YYYY-MM-DD"}},
+                "properties": {
+                    "date": {"type": "string", "description": "YYYY-MM-DD"},
+                    "around_time": {"type": "string", "description": "HH:MM the patient asked for, if any. The result then includes requested_time_is_free and closest_free_slots."},
+                },
                 "required": ["date"],
                 "additionalProperties": False,
             },
@@ -105,7 +108,7 @@ def run_tool(tool_name, arguments):
         )
 
     if tool_name == "check_free_slots":
-        return check_free_slots(arguments.get("date"))
+        return check_free_slots(arguments.get("date"), arguments.get("around_time"))
 
     if tool_name == "calculate":
         return calculate(
@@ -170,7 +173,7 @@ def llm_answer(message: str, user_id: int) -> str:
                 "the same language and dialect as the patient (Egyptian Arabic or "
                 "English), in short friendly messages. Never give medical advice or "
                 "diagnoses; for pain, swelling or bleeding tell the patient to call "
-                "the clinic. To book an appointment, ask the patient for their full name, phone number and preferred day (one or two questions at a time). Always call check_free_slots for that day and offer only free times. When the patient picks a free time, call save_appointment and confirm. If it says the time is taken, offer the free_slots it returns. Convert words like tomorrow or Saturday into a date using the current date and time, which is "+TODAY+" (clinic local time). Never offer a time that has already passed today. Never tell them to call or visit a website to book. Use search_document only when "
+                "the clinic. To book an appointment, ask the patient for their full name, phone number and preferred day (one or two questions at a time). Always call check_free_slots for that day (pass around_time when the patient names a time) and offer only free times. If requested_time_is_free is true, offer exactly that time; otherwise offer closest_free_slots. Never work out times yourself. When the patient picks a free time, call save_appointment and confirm. If it says the time is taken, offer the free_slots it returns. Convert words like tomorrow or Saturday into a date using the current date and time, which is "+TODAY+" (clinic local time). Never offer a time that has already passed today. Never tell them to call or visit a website to book. Use search_document only when "
                 "the question needs the configured document. Use calculate for "
                 "arithmetic and explain the result clearly. If document search "
                 "returns no useful passages, say you could not find the answer "
