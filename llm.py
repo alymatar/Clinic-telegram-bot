@@ -180,12 +180,16 @@ def llm_answer(message: str, user_id: int) -> str:
     ] + history + [{"role": "user", "content": message}]
 
     assistant_message = ask_model(messages, headers)
-    tool_calls = assistant_message.get("tool_calls") or []
 
-    if tool_calls:
-        # Return tool results to the model so it can write the user-facing answer.
+    # The model may need several tool rounds (e.g. check free slots, then save).
+    MAX_TOOL_ROUNDS = 5
+    rounds = 0
+    while assistant_message.get("tool_calls"):
+        rounds += 1
+        if rounds > MAX_TOOL_ROUNDS:
+            raise ValueError("The model used too many tool rounds")
         messages.append(assistant_message)
-        for tool_call in tool_calls:
+        for tool_call in assistant_message["tool_calls"]:
             function = tool_call.get("function", {})
             tool_name = function.get("name")
             try:
@@ -203,10 +207,7 @@ def llm_answer(message: str, user_id: int) -> str:
                     "content": json.dumps(tool_result, ensure_ascii=False),
                 }
             )
-
         assistant_message = ask_model(messages, headers)
-        if assistant_message.get("tool_calls"):
-            raise ValueError("The model requested more than one tool round")
 
     answer = assistant_message.get("content")
     if not isinstance(answer, str) or not answer.strip():
