@@ -63,8 +63,10 @@ def _all_slots():
     return out
 
 
-def check_free_slots(day):
-    """Return the free appointment times for one day (YYYY-MM-DD)."""
+def check_free_slots(day, around=None):
+    """Free appointment times for one day (YYYY-MM-DD). If `around` (HH:MM) is given,
+    also return the free slots sorted by distance from that time, so the AI never
+    has to do time arithmetic itself."""
     try:
         d = _parse_day(day)
     except ValueError as e:
@@ -79,7 +81,19 @@ def check_free_slots(day):
     if d == now().date():
         t_now = now().strftime("%H:%M")
         free = [s for s in free if s > t_now]
-    return {"status": "ok", "date": d.isoformat(), "free_slots": free}
+    out = {"status": "ok", "date": d.isoformat(), "free_slots": free}
+    if around:
+        try:
+            h, m = str(around).strip().split(":")
+            target = int(h) * 60 + int(m)
+            out["requested_time"] = f"{int(h):02d}:{int(m):02d}"
+            out["requested_time_is_free"] = out["requested_time"] in free
+            out["closest_free_slots"] = sorted(
+                free, key=lambda s: abs(int(s[:2]) * 60 + int(s[3:]) - target)
+            )[:3]
+        except ValueError:
+            pass
+    return out
 
 
 def save_appointment(name, phone, day, time):
