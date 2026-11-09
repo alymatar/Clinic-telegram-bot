@@ -105,6 +105,54 @@ def my_appointments(user_id, include_history=False):
     return out
 
 
+def _my_upcoming_booking(user_id, appointment_id):
+    """Return (row, error). Only this patient's own, not-yet-started booking."""
+    prof = get_patient(user_id)
+    if prof.get("status") != "found":
+        return None, {"status": "not_done", "reason": "no saved profile; ask the patient for name and phone first"}
+    digits = "".join(ch for ch in prof["phone"] if ch.isdigit())[-7:]
+    try:
+        appointment_id = int(appointment_id)
+    except (TypeError, ValueError):
+        return None, {"status": "not_done", "reason": "appointment_id must be a number from get_my_appointments"}
+    with _conn() as c:
+        row = c.execute("SELECT id, name, phone, day, slot FROM bookings WHERE id=?", (appointment_id,)).fetchone()
+    if not row or "".join(ch for ch in row[2] if ch.isdigit())[-7:] != digits:
+        return None, {"status": "not_done", "reason": "no such booking for this patient"}
+    if datetime.strptime(f"{row[3]} {row[4]}", "%Y-%m-%d %H:%M") < now():
+        return None, {"status": "not_done", "reason": "that booking has already passed"}
+    return row, None
+
+
+def cancel_appointment(user_id, appointment_id):
+    row, err = _my_upcoming_booking(user_id, appointment_id)
+    if err:
+        return err
+    with _conn() as c:
+        c.execute("DELETE FROM bookings WHERE id=?", (row[0],))
+    return {"status": "cancelled", "appointment_id": row[0], "date": row[3], "time": row[4]}
+
+
+def move_appointment(user_id, appointment_id, new_date, new_time):
+    row, err = _my_upcoming_booking(user_id, appointment_id)
+    if err:
+        return err
+    free = check_free_slots(new_date)
+    if free["status"] != "ok":
+        return {"status": "not_done", "reason": free.get("message", "invalid date")}
+    slot = str(new_time or "").strip()
+    if slot not in free["free_slots"]:
+        return {"status": "not_done", "reason": "that time is not free",
+                "free_slots": free["free_slots"], "free_summary": free.get("free_summary", "")}
+    try:
+        with _conn() as c:
+            c.execute("UPDATE bookings SET day=?, slot=? WHERE id=?", (free["date"], slot, row[0]))
+    except sqlite3.IntegrityError:
+        return {"status": "not_done", "reason": "that time was just taken"}
+    return {"status": "moved", "appointment_id": row[0], "old": {"date": row[3], "time": row[4]},
+            "new": {"date": free["date"], "time": slot}}
+
+
 def _parse_day(day):
     try:
         d = datetime.strptime(str(day).strip(), "%Y-%m-%d").date()
