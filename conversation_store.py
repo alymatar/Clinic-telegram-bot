@@ -3,7 +3,28 @@ from contextlib import contextmanager
 from pathlib import Path
 
 DATABASE_PATH = Path(__file__).with_name("conversations.sqlite3")
-MAX_HISTORY_MESSAGES = 20
+import os
+
+# Memory is limited by an approximate TOKEN budget, not by a fixed number of messages.
+# MEMORY_TOKENS = how many tokens of recent chat go to the model on every question.
+# Older messages are not thrown away: they are folded into a short rolling summary.
+def _env_int(name, default):
+    try:
+        return int(os.getenv(name, default))
+    except ValueError:
+        return default
+
+
+def memory_tokens():
+    return _env_int("MEMORY_TOKENS", 2500)
+
+
+KEEP_MESSAGES_IN_DB = 300     # old, already-summarized messages beyond this are deleted
+
+
+def est_tokens(text):
+    """Rough estimate (Arabic needs more tokens per character, so we are generous)."""
+    return len(str(text)) // 3 + 4
 
 
 @contextmanager
@@ -16,6 +37,15 @@ def connect():
             user_id INTEGER NOT NULL,
             role TEXT NOT NULL,
             content TEXT NOT NULL
+        )
+        """
+    )
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS summaries (
+            user_id INTEGER PRIMARY KEY,
+            summary TEXT NOT NULL,
+            upto_id INTEGER NOT NULL
         )
         """
     )
@@ -34,17 +64,55 @@ def connect():
         connection.close()
 
 
-def get_history(user_id):
-    # Conversation context is limited so requests do not grow forever
+def get_memory(user_id):
+    """Return (summary, recent, older):
+    summary = short summary of the oldest part of the chat (or "")
+    recent  = newest messages that fit in the token budget (oldest first)
+    older   = messages that no longer fit AND are not summarized yet (to be folded in)"""
     with connect() as connection:
         rows = connection.execute(
-            "SELECT role, content FROM messages "
-            "WHERE user_id = ? ORDER BY id DESC LIMIT ?",
-            (user_id, MAX_HISTORY_MESSAGES),
+            "SELECT id, role, content FROM messages WHERE user_id = ? ORDER BY id",
+            (user_id,),
         ).fetchall()
+        s = connection.execute(
+            "SELECT summary, upto_id FROM summaries WHERE user_id = ?", (user_id,)
+        ).fetchone()
+    summary, upto_id = (s[0], s[1]) if s else ("", 0)
 
-    rows.reverse()
-    return [{"role": role, "content": content} for role, content in rows]
+    budget = memory_tokens()
+    recent, used = [], 0
+    for row in reversed(rows):
+        cost = est_tokens(row[2])
+        if recent and used + cost > budget:
+            break
+        recent.append(row)
+        used += cost
+    recent.reverse()
+    first_recent_id = recent[0][0] if recent else 10**18
+    older = [r for r in rows if upto_id < r[0] < first_recent_id]
+    as_msgs = lambda rs: [{"id": r[0], "role": r[1], "content": r[2]} for r in rs]
+    return summary, as_msgs(recent), as_msgs(older)
+
+
+def get_history(user_id):
+    """Recent messages only, in the shape the model wants."""
+    _, recent, _ = get_memory(user_id)
+    return [{"role": m["role"], "content": m["content"]} for m in recent]
+
+
+def save_summary(user_id, summary, upto_id):
+    with connect() as connection:
+        connection.execute(
+            "INSERT INTO summaries (user_id, summary, upto_id) VALUES (?, ?, ?) "
+            "ON CONFLICT(user_id) DO UPDATE SET summary = excluded.summary, upto_id = excluded.upto_id",
+            (user_id, summary.strip(), upto_id),
+        )
+        # keep the database small: drop old messages that are already inside the summary
+        connection.execute(
+            "DELETE FROM messages WHERE user_id = ? AND id <= ? AND id NOT IN "
+            "(SELECT id FROM messages WHERE user_id = ? ORDER BY id DESC LIMIT ?)",
+            (user_id, upto_id, user_id, KEEP_MESSAGES_IN_DB),
+        )
 
 
 def add_exchange(user_id, user_message, assistant_message):
@@ -56,22 +124,12 @@ def add_exchange(user_id, user_message, assistant_message):
                 (user_id, "assistant", assistant_message),
             ],
         )
-        message_ids = connection.execute(
-            "SELECT id FROM messages WHERE user_id = ? ORDER BY id",
-            (user_id,),
-        ).fetchall()
-        extra_count = len(message_ids) - MAX_HISTORY_MESSAGES
-        if extra_count > 0:
-            old_ids = [(user_id, row[0]) for row in message_ids[:extra_count]]
-            connection.executemany(
-                "DELETE FROM messages WHERE user_id = ? AND id = ?",
-                old_ids,
-            )
 
 
 def clear_history(user_id):
     with connect() as connection:
         connection.execute("DELETE FROM messages WHERE user_id = ?", (user_id,))
+        connection.execute("DELETE FROM summaries WHERE user_id = ?", (user_id,))
 
 
 def get_name(user_id):
