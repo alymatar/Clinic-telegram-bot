@@ -62,3 +62,22 @@ Tests: `python -m unittest test_idempotency.py test_audit.py test_patient_audit.
 - `/profile` displays the patient's saved clinic contact details.
 
 Patients can ask the assistant to book, move, or cancel appointments. Appointment changes require a separate explicit confirmation.
+
+
+## Per-patient LLM usage limits
+
+LLM calls are limited independently for each Telegram user. The defaults are 5 accepted requests in a rolling 60-second window, 50 accepted requests in a rolling 24-hour window, and a maximum incoming text length of 2,000 characters. Configure these values in `.env`:
+
+```dotenv
+LLM_USER_REQUESTS_PER_MINUTE=5
+LLM_USER_REQUESTS_PER_24H=50
+LLM_MAX_INPUT_CHARS=2000
+```
+
+All values must be positive integers. Changes take effect on the next request. The limiter records accepted requests in the same persistent `clinic.sqlite3` database used by appointments and idempotency. SQLite write transactions serialize concurrent checks so simultaneous messages cannot all pass the same remaining quota. If the usage database cannot be checked, the bot fails closed and does not call the LLM.
+
+The 24-hour quota is a rolling window, not a calendar-day reset. A request rejected by a limit is not counted as an accepted request. The limit applies to the main LLM interaction; the current urgent-keyword handoff and pending appointment confirmation paths are handled before the LLM and remain available. This is a request-count limit, not a precise spending cap: one accepted interaction may make several model API calls (tool rounds and summarization).
+
+The maximum input length is checked in `llm_answer` before memory retrieval, FAQ work, or any provider call. The bot replies with the configured maximum when a message is too long.
+
+Tests: `python -m unittest test_usage_limits.py -v`.
