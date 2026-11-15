@@ -18,6 +18,10 @@ jobs:
         with:
           python-version: "3.11"
       - name: Install test dependencies
-        run: python -m pip install --upgrade pip python-dotenv
+        run: python -m pip install --upgrade pip python-dotenv requests python-telegram-bot
+      - name: Compile all Python modules
+        run: python -m compileall -q .
+      - name: Verify bot handlers load with idempotency wrappers
+        run: python -c "import bot; names = ('start', 'llm_messages', 'non_text_messages', 'reset_conversation', 'set_user_name', 'show_patient_profile'); assert all(hasattr(getattr(bot, name), '__wrapped__') for name in names)"
       - name: Run unit tests
         run: python -m unittest discover -v
