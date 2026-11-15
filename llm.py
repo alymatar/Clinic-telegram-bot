@@ -11,6 +11,11 @@ from conversation_store import add_exchange, clear_history, get_memory, get_name
 from document_search import search_document
 from appointments import save_appointment, prepare_save_appointment, check_free_slots, now, get_patient, set_patient, prepare_patient_profile_update, update_patient_name, update_patient_phone, my_appointments, prepare_cancel_appointment, prepare_move_appointment, create_handoff
 from audit import log_event
+from usage_limits import (
+    UsageLimitExceeded,
+    get_max_input_chars,
+    record_llm_request,
+)
 
 load_dotenv(override=True)
 
@@ -379,6 +384,16 @@ def llm_answer(message: str, user_id: int) -> str:
         raise ValueError("LLM_MODEL is required")
     if not message or not message.strip():
         raise ValueError("Message must not be empty")
+
+    max_input_chars = get_max_input_chars()
+    if len(message) > max_input_chars:
+        raise ValueError(
+            f"Message is too long (maximum {max_input_chars} characters)"
+        )
+
+    # Record an accepted LLM request atomically before doing memory/FAQ/model work.
+    # A database error fails closed: never call the provider without checking limits.
+    record_llm_request(user_id)
 
     headers = {
         "Content-Type": "application/json",
