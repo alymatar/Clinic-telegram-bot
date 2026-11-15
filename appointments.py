@@ -104,11 +104,22 @@ def set_patient(user_id, name, phone):
         if previous is None or previous[0] != name: changed_fields.append("name")
         if previous is None or previous[1] != phone: changed_fields.append("phone")
         if changed_fields:
+            # Profile audit events intentionally retain the actual before/after values.
+            # Keep this PII limited to this specific event; never copy it into AI/tool metadata.
+            old_values = None
+            if previous is not None:
+                old_values = {
+                    field: previous[0 if field == "name" else 1]
+                    for field in changed_fields
+                }
+            new_values = {
+                field: (name if field == "name" else phone)
+                for field in changed_fields
+            }
             record_event(c, actor_type="patient", actor_id=str(user_id),
                          action="patient.profile_created" if previous is None else "patient.profile_updated",
                          entity_type="patient", entity_id=str(user_id),
-                         old_values={"name": "[REDACTED]", "phone": "[REDACTED]"} if previous else None,
-                         new_values={"name": "[REDACTED]", "phone": "[REDACTED]"},
+                         old_values=old_values, new_values=new_values,
                          metadata={"changed_fields": changed_fields})
     return {"status": "saved_profile", "name": name, "phone": phone}
 
