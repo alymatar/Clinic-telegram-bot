@@ -198,5 +198,39 @@ class PatientAccountSecurityTests(unittest.TestCase):
         self.assertEqual(row, ("10001", account_id))
 
 
+    def test_legacy_booking_schema_without_user_id_is_migrated_safely(self):
+        with sqlite3.connect(self.database) as connection:
+            connection.execute(
+                """CREATE TABLE patients (
+                    user_id TEXT PRIMARY KEY, name TEXT NOT NULL,
+                    phone TEXT NOT NULL, updated TEXT NOT NULL)"""
+            )
+            connection.execute(
+                "INSERT INTO patients VALUES(?,?,?,?)",
+                ("10001", "Ahmed", "+201000000001", "2026-01-01T00:00:00"),
+            )
+            connection.execute(
+                """CREATE TABLE bookings (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL, phone TEXT NOT NULL,
+                    day TEXT NOT NULL, slot TEXT NOT NULL, created TEXT NOT NULL,
+                    UNIQUE(day, slot))"""
+            )
+            connection.execute(
+                "INSERT INTO bookings(name,phone,day,slot,created) VALUES(?,?,?,?,?)",
+                ("Ahmed", "+201000000001", "2099-01-01", "10:00", "2026-01-01T00:00:00"),
+            )
+
+        self.assertEqual(appointments.get_patient(10001)["name"], "Ahmed")
+        with sqlite3.connect(self.database) as connection:
+            rows = connection.execute(
+                "SELECT user_id, account_id FROM bookings"
+            ).fetchall()
+            columns = {row[1] for row in connection.execute("PRAGMA table_info(bookings)")}
+        self.assertIn("user_id", columns)
+        self.assertIn("account_id", columns)
+        self.assertEqual(rows, [(None, None)])
+
+
 if __name__ == "__main__":
     unittest.main()
