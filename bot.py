@@ -21,6 +21,7 @@ import requests
 import re
 import unicodedata
 from audit import log_event
+from idempotency import idempotent_update, cleanup_processed_updates
 
 logging.basicConfig(level=logging.INFO)
 logging.getLogger("httpx").setLevel(logging.WARNING)  # keeps the bot token out of the logs
@@ -82,6 +83,7 @@ def is_authorized(update: Update) -> bool:
     return chat.type == "private"
 
 
+@idempotent_update
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_authorized(update):
         return
@@ -96,6 +98,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await message.reply_text("Hi there! How can I help you today?")
 
 
+@idempotent_update
 async def llm_messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_authorized(update):
         return
@@ -213,6 +216,7 @@ async def notify_staff(context, handoff_ids=None):
     return delivered
 
 
+@idempotent_update
 async def non_text_messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Voice notes, photos, stickers, files: not supported yet, so say so instead of staying silent."""
     if not is_authorized(update):
@@ -226,6 +230,7 @@ async def non_text_messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
 
+@idempotent_update
 async def reset_conversation(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_authorized(update):
         return
@@ -246,6 +251,7 @@ async def reset_conversation(update: Update, context: ContextTypes.DEFAULT_TYPE)
     await message.reply_text("Conversation reset.")
 
 
+@idempotent_update
 async def set_user_name(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_authorized(update):
         return
@@ -272,6 +278,7 @@ async def set_user_name(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await message.reply_text("I\u2019ll remember that name.")
 
 
+@idempotent_update
 async def show_patient_profile(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_authorized(update):
         return
@@ -357,6 +364,12 @@ def main():
             log.exception("Could not send error message to user")
 
     application.add_error_handler(on_error)
+    try:
+        removed = cleanup_processed_updates(retention_days=30)
+        log.info("Idempotency cleanup removed %d old update records", removed)
+    except Exception:
+        # Cleanup is housekeeping only; never disable duplicate protection if it fails.
+        log.exception("Could not clean old Telegram update records")
     application.run_polling(bootstrap_retries=3)
 
 
