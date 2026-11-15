@@ -74,7 +74,7 @@ def confirmation_reply(result):
     return "I couldn’t complete that appointment change. Please check the details and try again."
 
 
-def is_authorized(update: Update) -> bool:
+async def is_authorized(update: Update) -> bool:
     user = update.effective_user
     chat = update.effective_chat
 
@@ -87,15 +87,25 @@ def is_authorized(update: Update) -> bool:
         account = ensure_telegram_account(user.id)
     except Exception:
         log.exception("Could not verify Telegram account")
+        if update.effective_message:
+            await safe_reply(
+                update.effective_message,
+                "I can't verify your account right now. Please try again later.",
+            )
         return False
     if account.get("status") != "active":
+        if update.effective_message:
+            await safe_reply(
+                update.effective_message,
+                "This Telegram account cannot access the clinic bot. Please contact the clinic.",
+            )
         return False
     return True
 
 
 @idempotent_update
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not is_authorized(update):
+    if not await is_authorized(update):
         return
     message = update.message
     if message is None:
@@ -110,7 +120,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 @idempotent_update
 async def llm_messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not is_authorized(update):
+    if not await is_authorized(update):
         return
     message = update.message
     if not message:
@@ -242,7 +252,7 @@ async def notify_staff(context, handoff_ids=None):
 @idempotent_update
 async def non_text_messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Voice notes, photos, stickers, files: not supported yet, so say so instead of staying silent."""
-    if not is_authorized(update):
+    if not await is_authorized(update):
         return
     message = update.message
     if message is None:
@@ -255,7 +265,7 @@ async def non_text_messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 @idempotent_update
 async def reset_conversation(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not is_authorized(update):
+    if not await is_authorized(update):
         return
     message = update.message
     if message is None:
@@ -276,7 +286,7 @@ async def reset_conversation(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
 @idempotent_update
 async def set_user_name(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not is_authorized(update):
+    if not await is_authorized(update):
         return
 
     message = update.message
@@ -303,7 +313,7 @@ async def set_user_name(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 @idempotent_update
 async def show_patient_profile(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not is_authorized(update):
+    if not await is_authorized(update):
         return
     message = update.message
     if message is None:
@@ -380,7 +390,8 @@ def main():
         log.exception("Unhandled update error", exc_info=context.error)
         try:
             if update and getattr(update, "effective_message", None):
-                await update.effective_message.reply_text(
+                await safe_reply(
+                    update.effective_message,
                     "Sorry, something went wrong on our side. Please try again."
                 )
         except Exception:
