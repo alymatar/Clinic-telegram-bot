@@ -33,7 +33,7 @@ class PatientAccountSecurityTests(unittest.TestCase):
 
     def test_profile_is_linked_only_to_calling_telegram_account(self):
         appointments.set_patient(10001, "Ahmed", "+201000000001")
-        appointments.set_patient(10002, "Mohamed", "+201000000002")
+        appointments.set_patient(10002, "Mohamed", "+201000000001")
         self.assertEqual(appointments.get_patient(10001)["name"], "Ahmed")
         self.assertEqual(appointments.get_patient(10002)["name"], "Mohamed")
         self.assertEqual(self.scalar("SELECT COUNT(*) FROM patients"), 2)
@@ -55,6 +55,9 @@ class PatientAccountSecurityTests(unittest.TestCase):
         self.assertEqual(result["status"], "not_saved")
         self.assertEqual(appointments.get_patient(10001)["status"], "revoked")
         self.assertNotEqual(appointments.ensure_telegram_account(10001)["status"], "active")
+        self.assertEqual(self.scalar(
+            "SELECT COUNT(*) FROM audit_logs WHERE action IN ('account.revoked','account.access_denied','account.link_rejected')"
+        ), 3)
 
     def test_cross_account_appointment_access_is_denied_and_audited(self):
         appointments.set_patient(10001, "Ahmed", "+201000000001")
