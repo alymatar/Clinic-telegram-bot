@@ -37,7 +37,7 @@ Important events are stored in `clinic.sqlite3` in the `audit_logs` table. Event
 
 Each event records a UTC timestamp, actor type and ID, action, affected entity, status, and structured metadata. Appointment and patient-profile mutations write their audit event in the same SQLite transaction as the underlying change. Database triggers reject normal UPDATE and DELETE statements against audit rows.
 
-For privacy, audit records do not contain chat transcripts, patient names, phone numbers, API keys, or free-form patient messages. Profile old/new values are redacted. Appointment date/time changes are retained for traceability. The audit log is separate from conversation memory, so `/reset` does not erase it.
+For privacy, audit records do not contain chat transcripts, API keys, or free-form patient messages. Patient profile creation and update events retain the actual name/phone values in `old_values` and `new_values`, but only for fields that changed. This allows staff to identify exactly what was changed. Because these records contain personally identifiable information, restrict access to the SQLite database and its backups. Appointment date/time changes are also retained for traceability. The audit log is separate from conversation memory, so `/reset` does not erase it. Existing audit entries created before this change remain redacted; their original values cannot be recovered from the audit table.
 
 The backend exposes `audit.list_events(...)` for filtered and paginated retrieval. No admin dashboard or HTTP endpoint is included.
 
