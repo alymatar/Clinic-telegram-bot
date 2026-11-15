@@ -8,7 +8,7 @@ from dotenv import load_dotenv
 from calculator import calculate
 from conversation_store import add_exchange, clear_history, get_memory, get_name, save_summary, est_tokens
 from document_search import search_document
-from appointments import save_appointment, check_free_slots, now, get_patient, set_patient, my_appointments, cancel_appointment, move_appointment, create_handoff
+from appointments import save_appointment, prepare_save_appointment, check_free_slots, now, get_patient, set_patient, prepare_patient_profile_update, update_patient_name, update_patient_phone, my_appointments, prepare_cancel_appointment, prepare_move_appointment, create_handoff
 
 load_dotenv(override=True)
 
@@ -20,6 +20,7 @@ import re
 import contextvars
 CURRENT_MSG = contextvars.ContextVar('current_msg', default='')
 CHANGE_RE = re.compile(r"(update|change|new number|new name|correct|edit|\u063a\u064a\u0631|\u063a\u064a\u0651\u0631|\u0639\u062f\u0644|\u062a\u0639\u062f\u064a\u0644|\u062a\u062d\u062f\u064a\u062b|\u0631\u0642\u0645 \u062c\u062f\u064a\u062f|\u0627\u0633\u0645 \u062c\u062f\u064a\u062f|3adel|ghayar|ghaiyar)", re.IGNORECASE)
+PROFILE_YES_RE = re.compile(r"^(yes|yes please|confirm|confirmed|نعم|أيوه|ايوه|أجل|موافق)[.!؟?،,؛;]*$", re.IGNORECASE)
 URGENT_RE = re.compile(
     r"(pain|hurts|ache|swell|swollen|bleed|emergency|urgent|waga3|wag3|waja3|wega3|w3a|\balam\b|waram|nazif|nazef|nazeef|bynzef|byenzef|tawari|\bsers\b.*(waga|wag)|ألم|الم|وجع|بيوجع|بتوجع|موجوع|ورم|تورم|نزيف|بينزف|طوارئ|طارئ)",
     re.IGNORECASE,
@@ -84,7 +85,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "save_appointment",
-            "description": "Save a booking ONLY after the patient gave full name, phone, a date and a free time.",
+            "description": "Prepare a booking for explicit patient confirmation. This tool never books immediately. If it returns confirmation_required, tell the patient the exact date and time and ask them to reply YES within 5 minutes. The booking is created only after a separate exact confirmation message.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -115,7 +116,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "cancel_appointment",
-            "description": "Cancel one upcoming booking of THIS patient. Get the appointment_id from get_my_appointments. Call it ONLY after the patient clearly confirmed the cancellation in their last message.",
+            "description": "Prepare cancellation of one upcoming booking of THIS patient. Get appointment_id from get_my_appointments. This tool never cancels immediately. If it returns confirmation_required, state the appointment date and time and ask for a separate YES confirmation within 5 minutes.",
             "parameters": {
                 "type": "object",
                 "properties": {"appointment_id": {"type": "integer"}},
@@ -128,7 +129,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "move_appointment",
-            "description": "Move one upcoming booking of THIS patient to a new free date and time. Get appointment_id from get_my_appointments and check the new time with check_free_slots first. Call it ONLY after the patient confirmed the new time.",
+            "description": "Prepare moving one upcoming booking of THIS patient to a new free date and time. Get appointment_id from get_my_appointments and check the new time with check_free_slots first. This tool never moves immediately. If it returns confirmation_required, state the old and new date/time and ask for a separate YES confirmation within 5 minutes.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -156,7 +157,7 @@ TOOLS = [
     {
         "type": "function",
         "function": {
-            "name": "get_patient_profile",
+            "name": "get_patient",
             "description": "Get the name and phone saved for THIS chat's patient (call it at the start of the conversation and before booking).",
             "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
         },
@@ -164,12 +165,51 @@ TOOLS = [
     {
         "type": "function",
         "function": {
-            "name": "save_patient_profile",
-            "description": "Save or change this patient's name and phone, only after the patient typed them.",
+            "name": "save_patient",
+            "description": "Save this patient's initial clinic profile after they typed both name and phone. For edits to an existing profile, use prepare_patient_profile_update and the field-specific update tool instead.",
             "parameters": {
                 "type": "object",
                 "properties": {"name": {"type": "string"}, "phone": {"type": "string"}},
                 "required": ["name", "phone"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "update_patient_name",
+            "description": "Complete a previously requested profile-name update using the new name the patient just supplied. Do not call until the patient has provided the replacement name.",
+            "parameters": {
+                "type": "object",
+                "properties": {"name": {"type": "string"}},
+                "required": ["name"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "update_patient_phone",
+            "description": "Complete a previously requested profile-phone update using the new number the patient just supplied. Do not call until the patient has provided the replacement number.",
+            "parameters": {
+                "type": "object",
+                "properties": {"phone": {"type": "string"}},
+                "required": ["phone"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "prepare_patient_profile_update",
+            "description": "Start a profile update after the patient explicitly asks to change their saved name or phone. Call this first, then ask for the new value if they did not include it. The request expires after 10 minutes.",
+            "parameters": {
+                "type": "object",
+                "properties": {"field": {"type": "string", "enum": ["name", "phone"]}},
+                "required": ["field"],
                 "additionalProperties": False,
             },
         },
@@ -185,12 +225,7 @@ def run_tool(tool_name, arguments):
         return search_document(query)
 
     if tool_name == "save_appointment":
-        return save_appointment(
-            arguments.get("name"),
-            arguments.get("phone"),
-            arguments.get("date"),
-            arguments.get("time"),
-        )
+        return {"status": "not_saved", "reason": "patient identity is required to save an appointment"}
 
     if tool_name == "check_free_slots":
         return check_free_slots(arguments.get("date"), arguments.get("around_time"))
@@ -215,22 +250,49 @@ def guarded_tool(tool_name, arguments, recent_user_text, user_id):
         first = str(name or "").strip().split()[0].casefold() if str(name or "").strip() else ""
         return bool(first) and first in typed and len(phone_digits) >= 7 and phone_digits[-7:] in typed_digits
 
-    if tool_name == "get_patient_profile":
+    if tool_name == "get_patient":
         return get_patient(user_id)
+
+    if tool_name == "prepare_patient_profile_update":
+        if not CHANGE_RE.search(CURRENT_MSG.get()):
+            return {"status": "not_started", "reason": "the patient must explicitly ask to change their profile"}
+        return prepare_patient_profile_update(user_id, arguments.get("field"))
+
+    if tool_name == "update_patient_name":
+        name = str(arguments.get("name") or "").strip()
+        latest = CURRENT_MSG.get().casefold()
+        value_in_latest = bool(name) and name.casefold() in latest
+        value_in_recent = bool(name) and name.casefold() in recent_user_text.casefold()
+        explicit_yes = bool(PROFILE_YES_RE.fullmatch(CURRENT_MSG.get().strip()))
+        if not value_in_latest and not (explicit_yes and value_in_recent):
+            return {"status": "not_saved", "reason": "the patient must type the replacement name in their latest message"}
+        return update_patient_name(user_id, name)
+
+    if tool_name == "update_patient_phone":
+        phone = str(arguments.get("phone") or "").strip()
+        phone_digits = "".join(ch for ch in phone if ch.isdigit())
+        latest_digits = "".join(ch for ch in CURRENT_MSG.get() if ch.isdigit())
+        recent_digits = "".join(ch for ch in recent_user_text if ch.isdigit())
+        explicit_yes = bool(PROFILE_YES_RE.fullmatch(CURRENT_MSG.get().strip()))
+        value_in_latest = len(phone_digits) >= 7 and phone_digits in latest_digits
+        value_in_recent = len(phone_digits) >= 7 and phone_digits in recent_digits
+        if not value_in_latest and not (explicit_yes and value_in_recent):
+            return {"status": "not_saved", "reason": "the patient must type the replacement phone in their latest message"}
+        return update_patient_phone(user_id, phone)
 
     if tool_name == "request_human_help":
         return create_handoff(user_id, arguments.get("reason") or "patient needs a person", recent_user_text[-300:])
 
     if tool_name == "cancel_appointment":
-        return cancel_appointment(user_id, arguments.get("appointment_id"))
+        return prepare_cancel_appointment(user_id, arguments.get("appointment_id"))
 
     if tool_name == "move_appointment":
-        return move_appointment(user_id, arguments.get("appointment_id"), arguments.get("new_date"), arguments.get("new_time"))
+        return prepare_move_appointment(user_id, arguments.get("appointment_id"), arguments.get("new_date"), arguments.get("new_time"))
 
     if tool_name == "get_my_appointments":
         return my_appointments(user_id, bool(arguments.get("include_history")))
 
-    if tool_name == "save_patient_profile":
+    if tool_name == "save_patient":
         if not typed_ok(arguments.get("name"), arguments.get("phone")):
             return {"status": "not_saved", "reason": "the patient has not typed this name and phone in this chat. Ask for them."}
         existing = get_patient(user_id)
@@ -245,8 +307,6 @@ def guarded_tool(tool_name, arguments, recent_user_text, user_id):
         return set_patient(user_id, arguments.get("name"), arguments.get("phone"))
 
     if tool_name == "save_appointment":
-        if not any(ch.isalpha() for ch in CURRENT_MSG.get()):
-            return {"status": "not_saved", "reason": "the patient has not clearly confirmed in words (an emoji or a sticker is not a confirmation). Ask them to confirm with a yes."}
         prof = get_patient(user_id)
         same_as_profile = (
             prof.get("status") == "found"
@@ -257,9 +317,14 @@ def guarded_tool(tool_name, arguments, recent_user_text, user_id):
         if not (same_as_profile or typed_ok(arguments.get("name"), arguments.get("phone"))):
             return {
                 "status": "not_saved",
-                "reason": "name/phone are not the patient's saved profile and were not typed by the patient. Call get_patient_profile, or ask the patient for the name and phone.",
+                "reason": "name/phone are not the patient's saved profile and were not typed by the patient. Call get_patient, or ask the patient for the name and phone.",
             }
-    return run_tool(tool_name, arguments)
+        return prepare_save_appointment(user_id, arguments.get("name"), arguments.get("phone"),
+                                        arguments.get("date"), arguments.get("time"))
+    try:
+        return run_tool(tool_name, arguments)
+    except ValueError as e:
+        return {"status": "error", "reason": str(e)}
 
 
 def ask_model(messages, headers):
@@ -318,15 +383,6 @@ def llm_answer(message: str, user_id: int) -> str:
         "Authorization": f"Bearer {key}",
     }
     CURRENT_MSG.set(message)
-    auto_alert = ""
-    if URGENT_RE.search(message):
-        r_ = create_handoff(user_id, "URGENT keyword in patient message (pain/swelling/bleeding/emergency)", message, urgent=True)
-        auto_alert = (
-            " IMPORTANT: the patient's message mentions pain, swelling, bleeding or an emergency. "
-            "Clinic staff were ALREADY alerted automatically. Reply calmly, say a staff member will contact them"
-            + (", and give this clinic phone number: " + r_["clinic_phone"] if r_.get("clinic_phone") else "")
-            + ". Give no medical advice."
-        )
     summary, recent, older = get_memory(user_id)
     # messages not yet folded into the summary are still sent, so nothing falls into a gap
     history = [{"role": m["role"], "content": m["content"]} for m in (older + recent)]
@@ -361,15 +417,15 @@ def llm_answer(message: str, user_id: int) -> str:
             "role": "system",
             "content": (
                 ("EARLIER IN THIS CONVERSATION (short summary, may be incomplete; bookings and the patient profile always come from the tools, not from this summary): " + summary + "\n\n" if summary else "") +
-                faq_block + "You are the WhatsApp/Telegram assistant of a dental clinic. Reply in "
+                faq_block + "PROFILE EDITS: When a patient asks to change their saved name or phone, call prepare_patient_profile_update for that field. If they have not supplied the replacement value, ask for it and wait. As soon as they provide it, call update_patient_name or update_patient_phone using only what they typed and tell them when it is saved. Do not ask for an extra yes; the explicit change request followed by the replacement value is sufficient confirmation. Do not ask them to use a slash command. " + "APPOINTMENT CONFIRMATION RULES (override any other appointment instructions): Once a patient has chosen a booking time, call save_appointment to PREPARE it; it does not save yet. When the result is confirmation_required, state the exact date and time and ask them to reply YES within 5 minutes. For cancel/move, call the corresponding tool to PREPARE the requested change, then state the exact appointment details and ask for a separate YES within 5 minutes. Never say an appointment was booked, cancelled, or moved based on a prepared action. The bot applies the action only after a separate exact confirmation. If the result says pending_exists, do not prepare another action; explain there is already a pending action and ask the patient to confirm or decline it. " + "You are the WhatsApp/Telegram assistant of a dental clinic. Reply in "
                 "the same language and dialect as the patient (Egyptian Arabic or "
-                "English), in short friendly messages. FORMATTING RULES (the chat does not render markdown): write plain text only. NEVER use tables, bullet tables, pipes (|), asterisks, hashes or code. Keep replies short (1 to 4 short lines). When listing free times, use the free_summary text from check_free_slots (like 10:00-18:30, 19:30-20:30), never a long list of every slot; then ask which time suits. PRIVACY: never show, repeat or summarise bookings, names or phone numbers of any other patient; you can only confirm the booking you just made for this patient. Say a booking is done ONLY after save_appointment returned status saved; before that, never say it is booked. BOOKING QUESTIONS: if the patient asks whether they have a booking, or when it is, ALWAYS call get_my_appointments and answer only from its result; never answer from memory or guess. Mention only 'upcoming' bookings. If there are none but 'recent_past' exists, say they HAD that booking (already passed) and offer a new one. Never mention older bookings unless the patient asks about previous bookings (then call it with include_history true). CANCEL/MOVE: to cancel or move, first call get_my_appointments, show the patient which booking (date and time), ask 'Cancel it?' (or for a move: check the new time with check_free_slots and ask 'Move it to NEWTIME?'), and call cancel_appointment / move_appointment ONLY after the patient says yes. Say it is cancelled or moved only after the tool returned cancelled or moved. You can only change this patient's own upcoming bookings. OFF-TOPIC: you only help with this clinic (questions, bookings, prices, hours). For anything else (poems, jokes, news, general chat) politely say you can only help with the clinic; simple arithmetic about prices is fine. LANGUAGE: always answer in the language and style of the patient's LAST message (Arabic script, English, or Arabic written in English letters). FAQ ONLY: for clinic facts (prices, services, hours, payment, insurance, parking, location) answer ONLY from search_document; if the FAQ does not say it, do not guess: say you will ask the staff and call request_human_help. CONFIRMATIONS: only an explicit yes in words counts; an emoji alone is not a confirmation. PROFILE CHANGES: never change the saved profile unless the patient clearly asks to update it; if they give other details for a booking, ask whether to update the profile or use them only for this booking. HUMAN HELP: for pain, swelling, bleeding, an angry or upset patient, a complaint, a money dispute, a request for a human, or anything you cannot answer, call request_human_help with a short reason. After it returns, tell the patient warmly that a staff member will contact them; if clinic_phone is not empty and it is a medical worry, also give that number. Never promise a time. PATIENT PROFILE: at the start of a new conversation call get_patient_profile. If none is saved, politely ask for the full name and phone number once, then call save_patient_profile. When the patient wants to book, call get_patient_profile and ask: 'Shall I book it under NAME, phone PHONE, or do you want to change them?' Book only after the patient confirms; if they give new details, call save_patient_profile with them first. Never invent or reuse details that are not in the saved profile. Never give medical advice or "
+                "English), in short friendly messages. FORMATTING RULES (the chat does not render markdown): write plain text only. NEVER use tables, bullet tables, pipes (|), asterisks, hashes or code. Keep replies short (1 to 4 short lines). When listing free times, use the free_summary text from check_free_slots (like 10:00-18:30, 19:30-20:30), never a long list of every slot; then ask which time suits. PRIVACY: never show, repeat or summarise bookings, names or phone numbers of any other patient; you can only confirm the booking you just made for this patient. Say a booking is done ONLY after save_appointment returned status saved; before that, never say it is booked. BOOKING QUESTIONS: if the patient asks whether they have a booking, or when it is, ALWAYS call get_my_appointments and answer only from its result; never answer from memory or guess. Mention only 'upcoming' bookings. If there are none but 'recent_past' exists, say they HAD that booking (already passed) and offer a new one. Never mention older bookings unless the patient asks about previous bookings (then call it with include_history true). CANCEL/MOVE: to cancel or move, first call get_my_appointments, show the patient which booking (date and time), ask 'Cancel it?' (or for a move: check the new time with check_free_slots and ask 'Move it to NEWTIME?'), and call cancel_appointment / move_appointment ONLY after the patient says yes. Say it is cancelled or moved only after the tool returned cancelled or moved. You can only change this patient's own upcoming bookings. OFF-TOPIC: you only help with this clinic (questions, bookings, prices, hours). For anything else (poems, jokes, news, general chat) politely say you can only help with the clinic; simple arithmetic about prices is fine. LANGUAGE: always answer in the language and style of the patient's LAST message (Arabic script, English, or Arabic written in English letters). FAQ ONLY: for clinic facts (prices, services, hours, payment, insurance, parking, location) answer ONLY from search_document; if the FAQ does not say it, do not guess: say you will ask the staff and call request_human_help. CONFIRMATIONS: only an explicit yes in words counts; an emoji alone is not a confirmation. PROFILE CHANGES: never change the saved profile unless the patient clearly asks to update it; if they give other details for a booking, ask whether to update the profile or use them only for this booking. HUMAN HELP: for pain, swelling, bleeding, an angry or upset patient, a complaint, a money dispute, a request for a human, or anything you cannot answer, call request_human_help with a short reason. After it returns, tell the patient warmly that a staff member will contact them; if clinic_phone is not empty and it is a medical worry, also give that number. Never promise a time. PATIENT PROFILE: at the start of a new conversation call get_patient. If none is saved, politely ask for the full name and phone number once, then call save_patient. When the patient wants to book, call get_patient and ask: 'Shall I book it under NAME, phone PHONE, or do you want to change them?' Book only after the patient confirms; if they give new details, call save_patient with them first. Never invent or reuse details that are not in the saved profile. Never give medical advice or "
                 "diagnoses; for pain, swelling or bleeding tell the patient to call "
                 "the clinic. To book an appointment, ask the patient for their full name, phone number and preferred day (one or two questions at a time). Always call check_free_slots for that day (pass around_time when the patient names a time) and offer only free times. If requested_time_is_free is true, offer exactly that time; otherwise offer closest_free_slots. Never work out times yourself. When the patient picks a free time, call save_appointment and confirm. If it says the time is taken, offer the free_slots it returns. Convert words like tomorrow or Saturday into a date using the current date and time, which is "+TODAY+" (clinic local time). Never offer a time that has already passed today. Never tell them to call or visit a website to book. Use search_document only when "
                 "the question needs the configured document. Use calculate for "
                 "arithmetic and explain the result clearly. If document search "
                 "returns no useful passages, say you could not find the answer "
-                "in the document instead of making it up." + name_instruction + auto_alert
+                "in the document instead of making it up." + name_instruction
             ),
         },
     ] + history + [{"role": "user", "content": message}]
@@ -395,6 +451,14 @@ def llm_answer(message: str, user_id: int) -> str:
                 raise ValueError("Tool arguments must be an object")
 
             tool_result = guarded_tool(tool_name, arguments, recent_user_text, user_id)
+            if tool_name in {"update_patient_name", "update_patient_phone", "save_patient"}:
+                if tool_result.get("status") not in ("saved_profile", "saved"):
+                    tool_result = dict(tool_result)
+                    tool_result["_instruction"] = (
+                        "THE UPDATE DID NOT HAPPEN. Do not say it was saved. "
+                        f"Reason: {tool_result.get('reason', 'unknown')}. "
+                        "Tell the patient exactly what you still need from them."
+                    )
             messages.append(
                 {
                     "role": "tool",
