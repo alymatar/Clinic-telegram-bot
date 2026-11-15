@@ -44,6 +44,27 @@ The backend exposes `audit.list_events(...)` for filtered and paginated retrieva
 **Deployment note:** this is an application-level audit trail, not tamper-proof forensic storage. Anyone with direct filesystem/database access can replace the SQLite file or remove its triggers. Restrict database and backup access, protect backups, and define a clinic-approved retention and access policy before using real patient data. The sample FAQ is not verified clinic policy.
 
 
+## Patient accounts and access boundaries
+
+Patient records and Telegram identities are stored separately:
+
+- patients.id is the clinic's internal patient-record identifier.
+- patient_accounts.telegram_user_id is the unique Telegram account identifier.
+- patient_accounts.patient_id links one Telegram account to at most one patient record. The database also prevents one patient record from being linked to multiple Telegram accounts.
+- bookings.account_id identifies the Telegram account that owns a booking. The existing bookings.user_id is retained as the Telegram delivery destination for reminders.
+
+When a private Telegram user first interacts with the bot, an active account row is created from Telegram's authenticated effective_user.id. The patient profile is created and linked only when that same account saves its own profile. There is no bot command or tool that accepts a patient ID to claim an existing record. Supplying another person's name or phone creates a separate profile under the caller's own account; it does not grant access to the other profile.
+
+Account access can be revoked through the internal appointments.revoke_telegram_account(user_id, actor_id=..., reason=...) function. It is not exposed as a patient-facing command. Revoked accounts cannot use the bot's protected handlers, read their linked profile, or receive scheduled appointment reminders. Account recovery or transfer must be handled by a trusted operator using a controlled procedure and must be audited; do not let a patient self-select another patient record.
+
+The database migration runs automatically on the first database access after this version is deployed. It converts existing Telegram-ID-keyed patient rows into patients plus patient_accounts, and backfills booking ownership only where the old booking already contains a Telegram user_id. Bookings with a NULL owner remain unlinked. **Back up clinic.sqlite3 before deploying this migration**, and verify the backup can be restored. The migration deliberately does not use phone-number matching to infer ownership.
+
+**Identity limitation:** a Telegram user ID identifies a Telegram account, not the real-world person using it. This free design prevents cross-account record access and casual account claiming, but it does not verify that a Telegram account belongs to the named patient. A compromised or shared Telegram account can still access its own linked data. Do not treat this as sufficient identity assurance for a real clinic's sensitive medical records without an additional clinic-approved verification process.
+
+Account-related audit events include account.created, account.linked, account.link_rejected, account.access_denied, account.revoked, and patient.access_denied. These events record identifiers and operation metadata, not patient phone numbers or names. Existing patient profile audit events continue to record changed profile values, so restrict access to the database and backups.
+
+Tests: python -m unittest test_account_security.py test_patient_audit.py test_audit.py -v.
+
 ## Telegram update idempotency
 
 Every registered incoming Telegram handler claims the Telegram `update_id in a SQLite ledger before running. The ID is the stable identifier for a Telegram update; message text is not used as a deduplication key. A primary-key insert makes concurrent claims atomic, so only one handler invocation can execute for a given update ID. If SQLite cannot claim an update, the handler fails closed and does not run its business logic.
