@@ -43,6 +43,17 @@ The backend exposes `audit.list_events(...)` for filtered and paginated retrieva
 
 **Deployment note:** this is an application-level audit trail, not tamper-proof forensic storage. Anyone with direct filesystem/database access can replace the SQLite file or remove its triggers. Restrict database and backup access, protect backups, and define a clinic-approved retention and access policy before using real patient data. The sample FAQ is not verified clinic policy.
 
+
+## Telegram update idempotency
+
+Every registered incoming Telegram handler claims the Telegram `update_id in a SQLite ledger before running. The ID is the stable identifier for a Telegram update; message text is not used as a deduplication key. A primary-key insert makes concurrent claims atomic, so only one handler invocation can execute for a given update ID. If SQLite cannot claim an update, the handler fails closed and does not run its business logic.
+
+The ledger has three states: `processing`, `completed`, and `failed`. Completed and failed rows are terminal: a duplicate is ignored in either state. This is intentionally an **at-most-once** policy, not a promise of exactly-once processing. If the process crashes after claiming an update, its row remains `processing` and blocks automatic replay. Do not automatically reset stale processing rows: a booking or other side effect may already have committed before the crash. Investigate the affected update and related appointment/audit records before any manual recovery.
+
+At startup, the bot removes completed/failed ledger rows older than 30 days. Processing rows are never removed by this cleanup. The retention window is longer than Telegram's normal update retry window, but an extremely old replay after its ledger row has been purged could be processed again. Keep the SQLite database on persistent storage and include it in protected backups. This feature protects incoming handler execution; Telegram message sends can still be ambiguous if Telegram accepts a message but the network fails before the bot receives acknowledgement, so outgoing delivery is not exactly-once.
+
+Tests: `python -m unittest test_idempotency.py test_audit.py test_patient_audit.py -v`.
+
 ## Patient commands
 
 - `/start` starts the conversation.
