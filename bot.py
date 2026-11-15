@@ -22,6 +22,7 @@ import re
 import unicodedata
 from audit import log_event
 from idempotency import idempotent_update, cleanup_processed_updates
+from usage_limits import UsageLimitExceeded, get_max_input_chars
 
 logging.basicConfig(level=logging.INFO)
 logging.getLogger("httpx").setLevel(logging.WARNING)  # keeps the bot token out of the logs
@@ -154,6 +155,20 @@ async def llm_messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
             message.text,
             update.effective_user.id,
         )
+    except UsageLimitExceeded as e:
+        await message.reply_text(
+            f"You have reached the message limit. Please try again in about {e.retry_after} seconds."
+        )
+        return
+    except ValueError as e:
+        if "maximum" in str(e) and "characters" in str(e):
+            await message.reply_text(
+                f"Your message is too long. Please keep it under {get_max_input_chars()} characters."
+            )
+            return
+        log.exception("LLM INPUT ERROR")
+        await message.reply_text("I could not process that request. Please try again.")
+        return
     except requests.Timeout:
         log.exception("LLM ERROR")
         await message.reply_text("The model is taking longer than expected")
