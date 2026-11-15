@@ -190,8 +190,11 @@ def revoke_telegram_account(user_id, *, actor_id, reason="operator_revoked"):
     """Revoke a Telegram account. Internal operator action; not exposed as a bot command."""
     telegram_user_id = _normalize_telegram_user_id(user_id)
     actor = str(actor_id or "").strip()
+    reason_code = str(reason or "").strip()
     if not actor:
         raise ValueError("An operator actor_id is required")
+    if reason_code not in {"account_compromised", "patient_requested", "operator_revoked", "other"}:
+        raise ValueError("reason must be an approved account-revocation code")
     with _conn() as c:
         c.execute("BEGIN IMMEDIATE")
         row = c.execute(
@@ -208,7 +211,7 @@ def revoke_telegram_account(user_id, *, actor_id, reason="operator_revoked"):
             c, actor_type="operator", actor_id=actor,
             action="account.revoked", entity_type="telegram_account",
             entity_id=str(row[0]), status="success",
-            metadata={"reason": str(reason)[:100]},
+            metadata={"reason": reason_code},
         )
         return True
 
