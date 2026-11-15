@@ -273,8 +273,9 @@ def set_patient(user_id, name, phone):
                 raise RuntimeError("Patient account changed during profile linking")
             record_event(
                 c, actor_type="telegram", actor_id=telegram_user_id,
-                action="account.linked", entity_type="patient",
-                entity_id=str(patient_id), metadata={"link_method": "self_registration"},
+                action="account.linked", entity_type="telegram_account",
+                entity_id=str(account["account_id"]),
+                metadata={"patient_id": patient_id, "link_method": "self_registration"},
             )
         else:
             previous = c.execute(
