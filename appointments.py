@@ -37,12 +37,14 @@ def _settings():
 
 
 def _conn():
-    c = sqlite3.connect(DB)
+    c = sqlite3.connect(DB, timeout=15)
+    c.execute("PRAGMA busy_timeout = 15000")
+    c.execute("PRAGMA foreign_keys = ON")
     c.execute("""CREATE TABLE IF NOT EXISTS bookings (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         name TEXT NOT NULL, phone TEXT NOT NULL,
         day TEXT NOT NULL, slot TEXT NOT NULL, created TEXT NOT NULL, user_id TEXT,
-        UNIQUE(day, slot))""")   # the database itself refuses two bookings at the same time
+        UNIQUE(day, slot))""")
     c.execute("""CREATE TABLE IF NOT EXISTS reminders_sent (
         booking_id INTEGER NOT NULL, day TEXT NOT NULL, slot TEXT NOT NULL,
         sent TEXT NOT NULL, PRIMARY KEY (booking_id, day, slot))""")
@@ -50,62 +52,246 @@ def _conn():
         id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, name TEXT, phone TEXT,
         reason TEXT NOT NULL, last_message TEXT, urgent INTEGER NOT NULL DEFAULT 0,
         created TEXT NOT NULL, notified INTEGER NOT NULL DEFAULT 0)""")
+
+    # Separate patient records from Telegram account identities.
+    tables = {row[0] for row in c.execute(
+        "SELECT name FROM sqlite_master WHERE type='table'"
+    )}
+    if "patients" in tables:
+        columns = {row[1] for row in c.execute("PRAGMA table_info(patients)")}
+        if "user_id" in columns and "id" not in columns:
+            if "patients_legacy" in tables:
+                raise RuntimeError("Both legacy patient tables exist; manual migration review required")
+            c.execute("ALTER TABLE patients RENAME TO patients_legacy")
+
     c.execute("""CREATE TABLE IF NOT EXISTS patients (
-        user_id TEXT PRIMARY KEY, name TEXT NOT NULL, phone TEXT NOT NULL, updated TEXT NOT NULL)""")
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        phone TEXT NOT NULL,
+        updated TEXT NOT NULL)""")
+    c.execute("""CREATE TABLE IF NOT EXISTS patient_accounts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        telegram_user_id TEXT NOT NULL UNIQUE,
+        patient_id INTEGER UNIQUE,
+        status TEXT NOT NULL DEFAULT 'active'
+            CHECK(status IN ('active', 'revoked')),
+        created_at TEXT NOT NULL,
+        linked_at TEXT,
+        revoked_at TEXT,
+        FOREIGN KEY(patient_id) REFERENCES patients(id))""")
+
+    tables = {row[0] for row in c.execute(
+        "SELECT name FROM sqlite_master WHERE type='table'"
+    )}
+    if "patients_legacy" in tables:
+        legacy_rows = c.execute(
+            "SELECT user_id, name, phone, updated FROM patients_legacy"
+        ).fetchall()
+        for telegram_user_id, name, phone, updated in legacy_rows:
+            cur = c.execute(
+                "INSERT INTO patients(name, phone, updated) VALUES(?,?,?)",
+                (name, phone, updated),
+            )
+            patient_id = cur.lastrowid
+            c.execute(
+                """INSERT INTO patient_accounts
+                   (telegram_user_id, patient_id, status, created_at, linked_at)
+                   VALUES (?, ?, 'active', ?, ?)""",
+                (str(telegram_user_id), patient_id, updated, updated),
+            )
+        c.execute("DROP TABLE patients_legacy")
+
+    # Preserve existing Telegram ownership. Never infer ownership from a phone match.
+    c.execute(
+        """INSERT OR IGNORE INTO patient_accounts
+           (telegram_user_id, status, created_at)
+           SELECT DISTINCT user_id, 'active', ?
+           FROM bookings WHERE user_id IS NOT NULL AND TRIM(user_id) <> ''""",
+        (now().isoformat(timespec="seconds"),),
+    )
+
     booking_columns = {row[1] for row in c.execute("PRAGMA table_info(bookings)")}
-    if "user_id" not in booking_columns:
-        c.execute("ALTER TABLE bookings ADD COLUMN user_id TEXT")
-    # Link legacy bookings only when the complete phone number identifies one profile.
-    # Ambiguous records remain unlinked instead of being exposed to the wrong patient.
-    profiles = c.execute("SELECT user_id, phone FROM patients").fetchall()
-    profiles_by_phone = {}
-    for uid, phone in profiles:
-        digits = "".join(ch for ch in (phone or "") if ch.isdigit())
-        profiles_by_phone.setdefault(digits, []).append(uid)
-    legacy = c.execute("SELECT id, phone FROM bookings WHERE user_id IS NULL").fetchall()
-    for booking_id, phone in legacy:
-        digits = "".join(ch for ch in (phone or "") if ch.isdigit())
-        matches = profiles_by_phone.get(digits, [])
-        if digits and len(matches) == 1:
-            c.execute("UPDATE bookings SET user_id=? WHERE id=?", (str(matches[0]), booking_id))
+    if "account_id" not in booking_columns:
+        c.execute("ALTER TABLE bookings ADD COLUMN account_id INTEGER")
+    c.execute(
+        """UPDATE bookings
+           SET account_id = (
+               SELECT id FROM patient_accounts
+               WHERE telegram_user_id = bookings.user_id
+           )
+           WHERE account_id IS NULL AND user_id IS NOT NULL"""
+    )
+
     c.execute("""CREATE TABLE IF NOT EXISTS pending_appointment_actions (
         user_id TEXT PRIMARY KEY, action TEXT NOT NULL, details TEXT NOT NULL,
         created TEXT NOT NULL)""")
     c.execute("""CREATE TABLE IF NOT EXISTS pending_profile_updates (
         user_id TEXT PRIMARY KEY, field TEXT NOT NULL, created TEXT NOT NULL)""")
     c.execute("CREATE INDEX IF NOT EXISTS idx_bookings_user_day ON bookings(user_id, day, slot)")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_bookings_account_day ON bookings(account_id, day, slot)")
     ensure_schema(c)
     return c
 
+def _normalize_telegram_user_id(user_id):
+    if isinstance(user_id, bool) or user_id is None:
+        raise ValueError("A Telegram user ID is required")
+    value = str(user_id).strip()
+    if not value or len(value) > 64 or any(ord(ch) < 32 for ch in value):
+        raise ValueError("A valid Telegram user ID is required")
+    return value
+
+
+def _get_or_create_account(connection, user_id):
+    telegram_user_id = _normalize_telegram_user_id(user_id)
+    row = connection.execute(
+        "SELECT id, status, patient_id FROM patient_accounts WHERE telegram_user_id=?",
+        (telegram_user_id,),
+    ).fetchone()
+    if row:
+        return {"account_id": row[0], "status": row[1], "patient_id": row[2]}
+
+    created_at = now().isoformat(timespec="seconds")
+    cursor = connection.execute(
+        """INSERT INTO patient_accounts(telegram_user_id, status, created_at)
+           VALUES (?, 'active', ?)""",
+        (telegram_user_id, created_at),
+    )
+    account_id = cursor.lastrowid
+    record_event(
+        connection, actor_type="telegram", actor_id=telegram_user_id,
+        action="account.created", entity_type="telegram_account",
+        entity_id=str(account_id), metadata={"identity_source": "telegram_user_id"},
+    )
+    return {"account_id": account_id, "status": "active", "patient_id": None}
+
+
+def ensure_telegram_account(user_id):
+    """Create an account for a private Telegram identity, or report its status."""
+    with _conn() as c:
+        account = _get_or_create_account(c, user_id)
+        if account["status"] != "active":
+            record_event(
+                c, actor_type="telegram", actor_id=str(user_id),
+                action="account.access_denied", entity_type="telegram_account",
+                entity_id=str(account["account_id"]), status="denied",
+                metadata={"reason": "account_revoked"},
+            )
+        return {"status": account["status"], "account_id": account["account_id"]}
+
+
+def revoke_telegram_account(user_id, *, actor_id, reason="operator_revoked"):
+    """Revoke a Telegram account. Internal operator action; not exposed as a bot command."""
+    telegram_user_id = _normalize_telegram_user_id(user_id)
+    actor = str(actor_id or "").strip()
+    if not actor:
+        raise ValueError("An operator actor_id is required")
+    with _conn() as c:
+        row = c.execute(
+            "SELECT id, status FROM patient_accounts WHERE telegram_user_id=?",
+            (telegram_user_id,),
+        ).fetchone()
+        if not row or row[1] == "revoked":
+            return False
+        c.execute(
+            "UPDATE patient_accounts SET status='revoked', revoked_at=? WHERE id=? AND status='active'",
+            (now().isoformat(timespec="seconds"), row[0]),
+        )
+        record_event(
+            c, actor_type="operator", actor_id=actor,
+            action="account.revoked", entity_type="telegram_account",
+            entity_id=str(row[0]), status="success",
+            metadata={"reason": str(reason)[:100]},
+        )
+        return True
+
+
+def _active_account_id(connection, user_id):
+    telegram_user_id = _normalize_telegram_user_id(user_id)
+    row = connection.execute(
+        "SELECT id, status FROM patient_accounts WHERE telegram_user_id=?",
+        (telegram_user_id,),
+    ).fetchone()
+    if not row or row[1] != "active":
+        return None
+    return row[0]
+
 
 def get_patient(user_id):
-    """The saved name and phone of this chat's patient (or none)."""
+    """Return only the patient profile linked to this active Telegram account."""
+    telegram_user_id = _normalize_telegram_user_id(user_id)
     with _conn() as c:
-        row = c.execute("SELECT name, phone FROM patients WHERE user_id=?", (str(user_id),)).fetchone()
+        account = c.execute(
+            "SELECT id, patient_id, status FROM patient_accounts WHERE telegram_user_id=?",
+            (telegram_user_id,),
+        ).fetchone()
+        if account and account[2] != "active":
+            return {"status": "revoked"}
+        if not account or account[1] is None:
+            return {"status": "none", "note": "No saved profile yet. Ask the patient for full name and phone."}
+        row = c.execute(
+            "SELECT name, phone FROM patients WHERE id=?",
+            (account[1],),
+        ).fetchone()
     if not row:
         return {"status": "none", "note": "No saved profile yet. Ask the patient for full name and phone."}
     return {"status": "found", "name": row[0], "phone": row[1]}
 
 
 def set_patient(user_id, name, phone):
+    telegram_user_id = _normalize_telegram_user_id(user_id)
     name = str(name or "").strip()
     phone = str(phone or "").strip()
     phone_digits = sum(ch.isdigit() for ch in phone)
     if len(name) < 2 or len(name) > 100 or phone_digits < 7 or phone_digits > 15:
         return {"status": "not_saved", "reason": "need a name of 2 to 100 characters and a phone with 7 to 15 digits"}
+
     with _conn() as c:
-        previous = c.execute("SELECT name, phone FROM patients WHERE user_id=?", (str(user_id),)).fetchone()
-        c.execute(
-            "INSERT INTO patients(user_id,name,phone,updated) VALUES(?,?,?,?) "
-            "ON CONFLICT(user_id) DO UPDATE SET name=excluded.name, phone=excluded.phone, updated=excluded.updated",
-            (str(user_id), name, phone, now().isoformat(timespec="seconds")),
-        )
+        account = _get_or_create_account(c, telegram_user_id)
+        if account["status"] != "active":
+            record_event(
+                c, actor_type="telegram", actor_id=telegram_user_id,
+                action="account.link_rejected", entity_type="telegram_account",
+                entity_id=str(account["account_id"]), status="denied",
+                metadata={"reason": "account_revoked"},
+            )
+            return {"status": "not_saved", "reason": "account is not active"}
+
+        patient_id = account["patient_id"]
+        previous = None
+        if patient_id is None:
+            cursor = c.execute(
+                "INSERT INTO patients(name, phone, updated) VALUES(?,?,?)",
+                (name, phone, now().isoformat(timespec="seconds")),
+            )
+            patient_id = cursor.lastrowid
+            linked = c.execute(
+                """UPDATE patient_accounts SET patient_id=?, linked_at=?
+                   WHERE id=? AND patient_id IS NULL AND status='active'""",
+                (patient_id, now().isoformat(timespec="seconds"), account["account_id"]),
+            )
+            if linked.rowcount != 1:
+                raise RuntimeError("Patient account changed during profile linking")
+            record_event(
+                c, actor_type="telegram", actor_id=telegram_user_id,
+                action="account.linked", entity_type="patient",
+                entity_id=str(patient_id), metadata={"link_method": "self_registration"},
+            )
+        else:
+            previous = c.execute(
+                "SELECT name, phone FROM patients WHERE id=?",
+                (patient_id,),
+            ).fetchone()
+            c.execute(
+                "UPDATE patients SET name=?, phone=?, updated=? WHERE id=?",
+                (name, phone, now().isoformat(timespec="seconds"), patient_id),
+            )
+
         changed_fields = []
-        if previous is None or previous[0] != name: changed_fields.append("name")
-        if previous is None or previous[1] != phone: changed_fields.append("phone")
+        if previous is None or previous[0] != name:
+            changed_fields.append("name")
+        if previous is None or previous[1] != phone:
+            changed_fields.append("phone")
         if changed_fields:
-            # Profile audit events intentionally retain the actual before/after values.
-            # Keep this PII limited to this specific event; never copy it into AI/tool metadata.
             old_values = None
             if previous is not None:
                 old_values = {
@@ -116,13 +302,14 @@ def set_patient(user_id, name, phone):
                 field: (name if field == "name" else phone)
                 for field in changed_fields
             }
-            record_event(c, actor_type="patient", actor_id=str(user_id),
-                         action="patient.profile_created" if previous is None else "patient.profile_updated",
-                         entity_type="patient", entity_id=str(user_id),
-                         old_values=old_values, new_values=new_values,
-                         metadata={"changed_fields": changed_fields})
+            record_event(
+                c, actor_type="patient", actor_id=telegram_user_id,
+                action="patient.profile_created" if previous is None else "patient.profile_updated",
+                entity_type="patient", entity_id=str(patient_id),
+                old_values=old_values, new_values=new_values,
+                metadata={"changed_fields": changed_fields},
+            )
     return {"status": "saved_profile", "name": name, "phone": phone}
-
 
 def prepare_patient_profile_update(user_id, field):
     if field not in {"name", "phone"}:
@@ -193,16 +380,18 @@ def update_patient_phone(user_id, phone):
 
 
 def my_appointments(user_id, include_history=False):
-    """This patient's bookings, sorted by the clinic's current time:
-    - upcoming: bookings that have not started yet (always returned)
-    - recent_past: started less than 24 hours ago (returned ONLY if there is nothing upcoming)
-    - history: older bookings (returned ONLY when include_history is true)"""
+    """Return bookings owned by this active Telegram account only."""
     prof = get_patient(user_id)
     if prof.get("status") != "found":
         return {"status": "no_profile", "note": "No saved profile, so no bookings can be looked up. Ask for name and phone."}
     with _conn() as c:
-        rows = c.execute("SELECT id, day, slot FROM bookings WHERE user_id=? ORDER BY day, slot",
-                         (str(user_id),)).fetchall()
+        account_id = _active_account_id(c, user_id)
+        if account_id is None:
+            return {"status": "no_profile"}
+        rows = c.execute(
+            "SELECT id, day, slot FROM bookings WHERE account_id=? ORDER BY day, slot",
+            (account_id,),
+        ).fetchall()
     t_now = now()
     upcoming, recent, older = [], [], []
     for r in rows:
@@ -224,24 +413,34 @@ def my_appointments(user_id, include_history=False):
         out["history"] = older[-10:]
     return out
 
-
 def _my_upcoming_booking(user_id, appointment_id):
-    """Return (row, error). Only this patient's own, not-yet-started booking."""
-    prof = get_patient(user_id)
-    if prof.get("status") != "found":
-        return None, {"status": "not_done", "reason": "no saved profile; ask the patient for name and phone first"}
+    """Return (row, error), enforcing account ownership in the database query."""
     try:
         appointment_id = int(appointment_id)
     except (TypeError, ValueError):
         return None, {"status": "not_done", "reason": "appointment_id must be a number from get_my_appointments"}
     with _conn() as c:
-        row = c.execute("SELECT id, name, phone, day, slot, user_id FROM bookings WHERE id=?", (appointment_id,)).fetchone()
-    if not row or row[5] != str(user_id):
-        return None, {"status": "not_done", "reason": "no such booking for this patient"}
+        account_id = _active_account_id(c, user_id)
+        if account_id is None:
+            return None, {"status": "not_done", "reason": "no active patient account"}
+        row = c.execute(
+            """SELECT id, name, phone, day, slot, account_id
+               FROM bookings WHERE id=? AND account_id=?""",
+            (appointment_id, account_id),
+        ).fetchone()
+        if row is None:
+            exists = c.execute("SELECT id FROM bookings WHERE id=?", (appointment_id,)).fetchone()
+            if exists:
+                record_event(
+                    c, actor_type="telegram", actor_id=str(user_id),
+                    action="patient.access_denied", entity_type="appointment",
+                    entity_id=str(appointment_id), status="denied",
+                    metadata={"operation": "view_or_change"},
+                )
+            return None, {"status": "not_done", "reason": "no such booking for this patient"}
     if datetime.strptime(f"{row[3]} {row[4]}", "%Y-%m-%d %H:%M") < now():
         return None, {"status": "not_done", "reason": "that booking has already passed"}
     return row, None
-
 
 def prepare_cancel_appointment(user_id, appointment_id):
     row, err = _my_upcoming_booking(user_id, appointment_id)
@@ -345,7 +544,7 @@ def confirm_pending_action(user_id):
         if err:
             return err
         with _conn() as c:
-            c.execute("DELETE FROM bookings WHERE id=?", (row[0],))
+            c.execute("DELETE FROM bookings WHERE id=? AND account_id=?", (row[0], row[5]))
             record_event(c, actor_type="patient", actor_id=str(user_id),
                          action="appointment.cancelled", entity_type="appointment",
                          entity_id=str(row[0]), old_values={"date": row[3], "time": row[4]})
@@ -360,8 +559,8 @@ def confirm_pending_action(user_id):
                     "free_slots": free.get("free_slots", [])}
         try:
             with _conn() as c:
-                c.execute("UPDATE bookings SET day=?, slot=?, created=? WHERE id=?",
-                          (free["date"], details["new_time"], now().isoformat(timespec="seconds"), row[0]))
+                c.execute("UPDATE bookings SET day=?, slot=?, created=? WHERE id=? AND account_id=?",
+                          (free["date"], details["new_time"], now().isoformat(timespec="seconds"), row[0], row[5]))
                 record_event(c, actor_type="patient", actor_id=str(user_id),
                              action="appointment.moved", entity_type="appointment", entity_id=str(row[0]),
                              old_values={"date": row[3], "time": row[4]},
@@ -421,7 +620,9 @@ def due_reminders():
     t_now = now()
     out = []
     with _conn() as c:
-        rows = c.execute("SELECT id, name, phone, day, slot, created, user_id FROM bookings").fetchall()
+        rows = c.execute("""SELECT b.id, b.name, b.phone, b.day, b.slot, b.created, b.user_id
+                            FROM bookings b JOIN patient_accounts pa ON pa.id=b.account_id
+                            WHERE pa.status='active'""").fetchall()
         sent = {(r[0], r[1], r[2]) for r in c.execute("SELECT booking_id, day, slot FROM reminders_sent")}
     for bid, name, phone, day, slot, created, user_id in rows:
         if user_id is None:
@@ -446,11 +647,11 @@ def mark_reminder_sent(booking_id, day, slot):
         cur = c.execute("INSERT OR IGNORE INTO reminders_sent(booking_id,day,slot,sent) VALUES(?,?,?,?)",
                         (booking_id, day, slot, now().isoformat(timespec="seconds")))
         if cur.rowcount:
-            row = c.execute("SELECT user_id FROM bookings WHERE id=?", (booking_id,)).fetchone()
+            row = c.execute("SELECT account_id FROM bookings WHERE id=?", (booking_id,)).fetchone()
             record_event(c, actor_type="system", actor_id="reminder_loop",
                          action="reminder.sent", entity_type="appointment", entity_id=str(booking_id),
                          metadata={"date": day, "time": slot,
-                                   "patient_id": str(row[0]) if row and row[0] is not None else None})
+                                   "account_id": row[0] if row and row[0] is not None else None})
 
 
 def pending_handoffs():
@@ -543,9 +744,14 @@ def check_free_slots(day, around=None):
 
 
 def save_appointment(name, phone, day, time, user_id):
-    """Save a booking if the slot is free. Never double-books."""
-    if user_id is None or not str(user_id).strip():
-        return {"status": "not_saved", "reason": "Telegram patient identity is required"}
+    """Save a booking for the active Telegram account. Never double-books."""
+    try:
+        account = ensure_telegram_account(user_id)
+    except Exception:
+        return {"status": "not_saved", "reason": "patient account could not be verified"}
+    if account["status"] != "active":
+        return {"status": "not_saved", "reason": "Telegram account is not active"}
+    account_id = account["account_id"]
     missing = [k for k, v in (("name", name), ("phone", phone), ("date", day), ("time", time))
                if not isinstance(v, str) or not v.strip()]
     if missing:
@@ -564,9 +770,9 @@ def save_appointment(name, phone, day, time, user_id):
     try:
         with _conn() as c:
             cur = c.execute(
-                "INSERT INTO bookings (name, phone, day, slot, created, user_id) VALUES (?,?,?,?,?,?)",
+                "INSERT INTO bookings (name, phone, day, slot, created, user_id, account_id) VALUES (?,?,?,?,?,?,?)",
                 (name.strip(), phone.strip(), free["date"], slot,
-                 now().isoformat(timespec="seconds"), str(user_id)))
+                 now().isoformat(timespec="seconds"), str(user_id), account_id))
             record_event(c, actor_type="patient", actor_id=str(user_id),
                          action="appointment.booked", entity_type="appointment",
                          entity_id=str(cur.lastrowid), new_values={"date": free["date"], "time": slot})
