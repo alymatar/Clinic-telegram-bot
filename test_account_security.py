@@ -47,6 +47,10 @@ class PatientAccountSecurityTests(unittest.TestCase):
 
     def test_revoked_account_cannot_read_or_update_profile(self):
         appointments.set_patient(10001, "Ahmed", "+201000000001")
+        with self.assertRaises(ValueError):
+            appointments.revoke_telegram_account(
+                10001, actor_id="clinic_operator", reason="+201000000001"
+            )
         self.assertTrue(appointments.revoke_telegram_account(
             10001, actor_id="clinic_operator", reason="account_compromised"
         ))
