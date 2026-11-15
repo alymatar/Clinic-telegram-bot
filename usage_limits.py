@@ -15,6 +15,10 @@ WINDOW_SECONDS = 60
 DAY_SECONDS = 24 * 60 * 60
 
 
+class InputTooLong(ValueError):
+    pass
+
+
 class UsageLimitExceeded(Exception):
     def __init__(self, retry_after, limit_type):
         self.retry_after = max(1, int(retry_after))
@@ -42,6 +46,15 @@ def get_user_limits():
 
 def get_max_input_chars():
     return _positive_env_int("LLM_MAX_INPUT_CHARS", 2000)
+
+
+def validate_input_length(message):
+    maximum = get_max_input_chars()
+    if not isinstance(message, str):
+        raise ValueError("Message must be text")
+    if len(message) > maximum:
+        raise InputTooLong(f"Message exceeds the {maximum}-character limit")
+    return len(message)
 
 
 def _connect():
@@ -93,9 +106,10 @@ def check_and_record_request(user_id, per_minute_limit=None, per_24h_limit=None,
     try:
         connection.execute("BEGIN IMMEDIATE")
         # Old records are no longer needed for either configured window.
+        # Global expiry prevents old events for inactive users accumulating forever.
         connection.execute(
-            "DELETE FROM llm_usage_events WHERE user_id=? AND created_at<=?",
-            (str(user_id), day_cutoff),
+            "DELETE FROM llm_usage_events WHERE created_at<=?",
+            (day_cutoff,),
         )
         minute_count = connection.execute(
             "SELECT COUNT(*) FROM llm_usage_events WHERE user_id=? AND created_at>?",
