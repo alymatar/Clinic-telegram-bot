@@ -138,6 +138,9 @@ def _pending_profile_field(user_id):
             return None
         if now() - datetime.fromisoformat(row[1]) >= timedelta(minutes=10):
             c.execute("DELETE FROM pending_profile_updates WHERE user_id=?", (str(user_id),))
+            record_event(c, actor_type="system", actor_id="profile_update_expiry",
+                         action="patient.profile_update_expired", entity_type="patient",
+                         entity_id=str(user_id), status="expired", metadata={"field": row[0]})
             return None
         return row[0]
 
@@ -289,6 +292,9 @@ def get_pending_action(user_id):
         created = datetime.fromisoformat(row[2])
         if now() - created >= timedelta(minutes=5):
             c.execute("DELETE FROM pending_appointment_actions WHERE user_id=?", (str(user_id),))
+            record_event(c, actor_type="system", actor_id="appointment_action_expiry",
+                         action="appointment_action.expired", entity_type="appointment_action",
+                         entity_id=str(user_id), status="expired", metadata={"action": row[0]})
             return None
     return {"action": row[0], "details": json.loads(row[1]), "created": row[2]}
 
