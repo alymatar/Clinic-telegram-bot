@@ -4,6 +4,7 @@ import sqlite3
 from dotenv import load_dotenv
 from datetime import datetime, date as date_cls, timedelta
 from pathlib import Path
+from audit import ensure_schema, record_event, log_event
 
 load_dotenv(override=True)
 DB = Path(__file__).with_name("clinic.sqlite3")
@@ -73,6 +74,7 @@ def _conn():
     c.execute("""CREATE TABLE IF NOT EXISTS pending_profile_updates (
         user_id TEXT PRIMARY KEY, field TEXT NOT NULL, created TEXT NOT NULL)""")
     c.execute("CREATE INDEX IF NOT EXISTS idx_bookings_user_day ON bookings(user_id, day, slot)")
+    ensure_schema(c)
     return c
 
 
@@ -92,12 +94,22 @@ def set_patient(user_id, name, phone):
     if len(name) < 2 or len(name) > 100 or phone_digits < 7 or phone_digits > 15:
         return {"status": "not_saved", "reason": "need a name of 2 to 100 characters and a phone with 7 to 15 digits"}
     with _conn() as c:
+        previous = c.execute("SELECT name, phone FROM patients WHERE user_id=?", (str(user_id),)).fetchone()
         c.execute(
             "INSERT INTO patients(user_id,name,phone,updated) VALUES(?,?,?,?) "
             "ON CONFLICT(user_id) DO UPDATE SET name=excluded.name, phone=excluded.phone, updated=excluded.updated",
             (str(user_id), name, phone, now().isoformat(timespec="seconds")),
         )
-    c.close()
+        changed_fields = []
+        if previous is None or previous[0] != name: changed_fields.append("name")
+        if previous is None or previous[1] != phone: changed_fields.append("phone")
+        if changed_fields:
+            record_event(c, actor_type="patient", actor_id=str(user_id),
+                         action="patient.profile_created" if previous is None else "patient.profile_updated",
+                         entity_type="patient", entity_id=str(user_id),
+                         old_values={"name": "[REDACTED]", "phone": "[REDACTED]"} if previous else None,
+                         new_values={"name": "[REDACTED]", "phone": "[REDACTED]"},
+                         metadata={"changed_fields": changed_fields})
     return {"status": "saved_profile", "name": name, "phone": phone}
 
 
@@ -112,6 +124,9 @@ def prepare_patient_profile_update(user_id, field):
             "ON CONFLICT(user_id) DO UPDATE SET field=excluded.field, created=excluded.created",
             (str(user_id), field, now().isoformat(timespec="seconds")),
         )
+        record_event(c, actor_type="patient", actor_id=str(user_id),
+                     action="patient.profile_update_requested", entity_type="patient",
+                     entity_id=str(user_id), status="pending", metadata={"field": field})
     return {"status": "awaiting_value", "field": field, "expires_in_seconds": 600}
 
 
@@ -123,6 +138,9 @@ def _pending_profile_field(user_id):
             return None
         if now() - datetime.fromisoformat(row[1]) >= timedelta(minutes=10):
             c.execute("DELETE FROM pending_profile_updates WHERE user_id=?", (str(user_id),))
+            record_event(c, actor_type="system", actor_id="profile_update_expiry",
+                         action="patient.profile_update_expired", entity_type="patient",
+                         entity_id=str(user_id), status="expired", metadata={"field": row[0]})
             return None
         return row[0]
 
@@ -253,6 +271,12 @@ def _save_pending_action(user_id, action, details):
             "ON CONFLICT(user_id) DO UPDATE SET action=excluded.action, details=excluded.details, created=excluded.created",
             (str(user_id), action, json.dumps(details), now().isoformat(timespec="seconds")),
         )
+        safe_details = {k: v for k, v in details.items()
+                        if k in {"appointment_id", "date", "time", "old_date", "old_time", "new_date", "new_time"}}
+        record_event(c, actor_type="patient", actor_id=str(user_id),
+                     action="appointment_action.prepared", entity_type="appointment_action",
+                     entity_id=str(user_id), status="pending",
+                     metadata={"action": action, "details": safe_details, "expires_in_seconds": 300})
     return {"status": "confirmation_required", "action": action, **details,
             "expires_in_seconds": 300}
 
@@ -268,13 +292,22 @@ def get_pending_action(user_id):
         created = datetime.fromisoformat(row[2])
         if now() - created >= timedelta(minutes=5):
             c.execute("DELETE FROM pending_appointment_actions WHERE user_id=?", (str(user_id),))
+            record_event(c, actor_type="system", actor_id="appointment_action_expiry",
+                         action="appointment_action.expired", entity_type="appointment_action",
+                         entity_id=str(user_id), status="expired", metadata={"action": row[0]})
             return None
     return {"action": row[0], "details": json.loads(row[1]), "created": row[2]}
 
 
-def clear_pending_action(user_id):
+def clear_pending_action(user_id, reason="cleared"):
     with _conn() as c:
-        c.execute("DELETE FROM pending_appointment_actions WHERE user_id=?", (str(user_id),))
+        row = c.execute("SELECT action FROM pending_appointment_actions WHERE user_id=?", (str(user_id),)).fetchone()
+        deleted = c.execute("DELETE FROM pending_appointment_actions WHERE user_id=?", (str(user_id),)).rowcount
+        if deleted and row:
+            record_event(c, actor_type="patient", actor_id=str(user_id),
+                         action="appointment_action.declined" if reason == "patient_declined" else "appointment_action.cleared",
+                         entity_type="appointment_action", entity_id=str(user_id),
+                         status="cancelled", metadata={"action": row[0], "reason": reason})
 
 
 def confirm_pending_action(user_id):
@@ -291,6 +324,9 @@ def confirm_pending_action(user_id):
         created = datetime.fromisoformat(row[2])
         c.execute("DELETE FROM pending_appointment_actions WHERE user_id=?", (str(user_id),))
         if now() - created >= timedelta(minutes=5):
+            record_event(c, actor_type="patient", actor_id=str(user_id),
+                         action="appointment_action.expired", entity_type="appointment_action",
+                         entity_id=str(user_id), status="expired", metadata={"action": row[0]})
             return {"status": "expired"}
     action, details = row[0], json.loads(row[1])
     if action == "cancel":
@@ -299,6 +335,9 @@ def confirm_pending_action(user_id):
             return err
         with _conn() as c:
             c.execute("DELETE FROM bookings WHERE id=?", (row[0],))
+            record_event(c, actor_type="patient", actor_id=str(user_id),
+                         action="appointment.cancelled", entity_type="appointment",
+                         entity_id=str(row[0]), old_values={"date": row[3], "time": row[4]})
         return {"status": "cancelled", "appointment_id": row[0], "date": row[3], "time": row[4]}
     if action == "move":
         row, err = _my_upcoming_booking(user_id, details["appointment_id"])
@@ -312,6 +351,10 @@ def confirm_pending_action(user_id):
             with _conn() as c:
                 c.execute("UPDATE bookings SET day=?, slot=?, created=? WHERE id=?",
                           (free["date"], details["new_time"], now().isoformat(timespec="seconds"), row[0]))
+                record_event(c, actor_type="patient", actor_id=str(user_id),
+                             action="appointment.moved", entity_type="appointment", entity_id=str(row[0]),
+                             old_values={"date": row[3], "time": row[4]},
+                             new_values={"date": free["date"], "time": details["new_time"]})
         except sqlite3.IntegrityError:
             return {"status": "not_done", "reason": "that time was just taken"}
         return {"status": "moved", "appointment_id": row[0],
@@ -336,6 +379,9 @@ def create_handoff(user_id, reason, last_message="", urgent=False):
             if urgent and not recent[3]:
                 c.execute("UPDATE handoffs SET urgent=1, reason=?, last_message=? WHERE id=?",
                           (str(reason)[:300], str(last_message)[:500], recent[0]))
+                record_event(c, actor_type="patient", actor_id=str(user_id),
+                             action="handoff.escalated", entity_type="handoff",
+                             entity_id=str(recent[0]), metadata={"urgent": True})
             return {"status": "already_sent" if recent[2] else "queued",
                     "handoff_id": recent[0], "clinic_phone": os.getenv("CLINIC_PHONE", "").strip(),
                     "profile_known": bool(name)}
@@ -344,6 +390,9 @@ def create_handoff(user_id, reason, last_message="", urgent=False):
             (str(user_id), name, phone, str(reason)[:300], str(last_message)[:500], 1 if urgent else 0,
              now().isoformat(timespec="seconds")),
         )
+        record_event(c, actor_type="patient", actor_id=str(user_id),
+                     action="handoff.created", entity_type="handoff", entity_id=str(cursor.lastrowid),
+                     status="queued", metadata={"urgent": bool(urgent), "profile_known": bool(name)})
     return {"status": "queued", "handoff_id": cursor.lastrowid,
             "clinic_phone": os.getenv("CLINIC_PHONE", "").strip(), "profile_known": bool(name)}
 
@@ -383,8 +432,14 @@ def due_reminders():
 
 def mark_reminder_sent(booking_id, day, slot):
     with _conn() as c:
-        c.execute("INSERT OR IGNORE INTO reminders_sent(booking_id,day,slot,sent) VALUES(?,?,?,?)",
-                  (booking_id, day, slot, now().isoformat(timespec="seconds")))
+        cur = c.execute("INSERT OR IGNORE INTO reminders_sent(booking_id,day,slot,sent) VALUES(?,?,?,?)",
+                        (booking_id, day, slot, now().isoformat(timespec="seconds")))
+        if cur.rowcount:
+            row = c.execute("SELECT user_id FROM bookings WHERE id=?", (booking_id,)).fetchone()
+            record_event(c, actor_type="system", actor_id="reminder_loop",
+                         action="reminder.sent", entity_type="appointment", entity_id=str(booking_id),
+                         metadata={"date": day, "time": slot,
+                                   "patient_id": str(row[0]) if row and row[0] is not None else None})
 
 
 def pending_handoffs():
@@ -397,7 +452,12 @@ def pending_handoffs():
 
 def mark_handoff_notified(handoff_id):
     with _conn() as c:
-        c.execute("UPDATE handoffs SET notified=1 WHERE id=?", (handoff_id,))
+        row = c.execute("SELECT user_id FROM handoffs WHERE id=?", (handoff_id,)).fetchone()
+        cur = c.execute("UPDATE handoffs SET notified=1 WHERE id=?", (handoff_id,))
+        if cur.rowcount and row:
+            record_event(c, actor_type="system", actor_id="staff_notification",
+                         action="handoff.notified", entity_type="handoff", entity_id=str(handoff_id),
+                         metadata={"patient_id": str(row[0])})
 
 
 def _parse_day(day):
@@ -496,7 +556,16 @@ def save_appointment(name, phone, day, time, user_id):
                 "INSERT INTO bookings (name, phone, day, slot, created, user_id) VALUES (?,?,?,?,?,?)",
                 (name.strip(), phone.strip(), free["date"], slot,
                  now().isoformat(timespec="seconds"), str(user_id)))
+            record_event(c, actor_type="patient", actor_id=str(user_id),
+                         action="appointment.booked", entity_type="appointment",
+                         entity_id=str(cur.lastrowid), new_values={"date": free["date"], "time": slot})
     except sqlite3.IntegrityError:   # someone booked the same slot a moment ago
+        try:
+            log_event(actor_type="patient", actor_id=str(user_id),
+                      action="appointment.booking_failed", entity_type="appointment",
+                      status="failed", metadata={"date": free["date"], "time": slot, "reason": "slot_conflict"})
+        except Exception:
+            pass
         return {"status": "not_saved", "reason": "that time was just taken",
                 "free_slots": check_free_slots(day).get("free_slots", [])}
     return {"status": "saved", "appointment_id": cur.lastrowid, "name": name.strip(),

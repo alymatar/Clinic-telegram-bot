@@ -1,34 +1,53 @@
-# Part 3: NovaDesk support bot (Telegram)
+# Telegram Dental Clinic Assistant
 
-A Telegram bot that answers customer questions from a sample FAQ document, can do basic arithmetic, and remembers the conversation.
+A Telegram assistant for clinic FAQs, appointment booking, patient profiles, reminders, and human handoff. It uses an OpenAI-compatible LLM API and SQLite.
 
-## Files
+## Main files
+
 | File | Purpose |
-|------|---------|
-| `bot.py` | Telegram handlers (`/start`, `/reset`, `/name`, normal messages). Any patient can use the bot in a private chat; group chats are ignored. |
-| `llm.py` | Calls the LLM with two tools (`search_document`, `calculate`), runs the tool, then asks the model for the final answer. |
-| `document_search.py` | Splits the document into paragraphs and returns the top 3 by keyword overlap. |
-| `calculator.py` | Safe add / subtract / multiply / divide with input checks. |
-| `conversation_store.py` | SQLite memory: last 20 messages per user, plus a saved name that /reset does not delete. |
-| `config.py` | Loads and validates settings from `.env`. |
-| `novadesk_faq.md` | Sample document for the bot to search. |
-| `.env.example` | Template of the settings you need. |
+|---|---|
+| `bot.py` | Telegram handlers, confirmations, reminders, and staff handoff notifications |
+| `llm.py` | LLM prompts, tool definitions, guarded tool execution, and orchestration |
+| `appointments.py` | SQLite patient profiles, appointments, pending actions, reminders, and handoffs |
+| `audit.py` | Append-only audit events and filtered retrieval for future staff tooling |
+| `conversation_store.py` | Conversation history, rolling summaries, and saved Telegram display names |
+| `document_search.py` | FAQ retrieval |
+| `calculator.py` | Validated arithmetic |
+| `config.py` | Environment configuration |
+| `clinic_faq.md` | Clinic FAQ source |
+| `.env.example` | Configuration template |
 
 ## Run
-```
+
+```bash
 pip install python-telegram-bot requests python-dotenv
-copy .env.example .env     (then fill in the values)
+```
+
+Copy `.env.example` to `.env`, fill in the Telegram and LLM settings, then run:
+
+```bash
 python bot.py
 ```
-Configure `TELEGRAM_BOT_TOKEN`, `DOCUMENT_PATH`, and the LLM settings in `.env`. Patient access is open to private Telegram chats; `TELEGRAM_ALLOWED_USER_ID` is no longer used. Set `STAFF_TELEGRAM_ID` to the numeric clinic staff chat ID so handoff alerts go to staff.
 
-## Commands
-- `/start` greeting
-- `/reset` clears the conversation history
-- `/name Your Name` saves a conversational name used by the assistant
-- `/profile` shows your saved clinic contact details
+Configure clinic hours, timezone, reminders, and staff notification settings in `.env`. SQLite databases are created beside the Python modules.
 
-To change the name or phone on your clinic profile, ask in chat. The assistant will ask for the new value if needed and save it after you provide it.
+## Audit trail
 
-## Failure handling
-Timeouts, HTTP errors and bad input produce a short message to the user instead of a crash. The model may use at most one tool round per question.
+Important events are stored in `clinic.sqlite3` in the `audit_logs` table. Events include appointment booking/cancellation/moves; patient profile creation and changes; prepared, declined, cleared, and expired appointment actions; AI tool calls and failures; handoff creation/escalation/notification; reminder delivery; and selected patient bot commands.
+
+Each event records a UTC timestamp, actor type and ID, action, affected entity, status, and structured metadata. Appointment and patient-profile mutations write their audit event in the same SQLite transaction as the underlying change. Database triggers reject normal UPDATE and DELETE statements against audit rows.
+
+For privacy, audit records do not contain chat transcripts, patient names, phone numbers, API keys, or free-form patient messages. Profile old/new values are redacted. Appointment date/time changes are retained for traceability. The audit log is separate from conversation memory, so `/reset` does not erase it.
+
+The backend exposes `audit.list_events(...)` for filtered and paginated retrieval. No admin dashboard or HTTP endpoint is included.
+
+**Deployment note:** this is an application-level audit trail, not tamper-proof forensic storage. Anyone with direct filesystem/database access can replace the SQLite file or remove its triggers. Restrict database and backup access, protect backups, and define a clinic-approved retention and access policy before using real patient data. The sample FAQ is not verified clinic policy.
+
+## Patient commands
+
+- `/start` starts the conversation.
+- `/reset` clears conversational memory and pending actions, but does not delete the clinic profile or audit trail.
+- `/name Your Name` saves the conversational display name.
+- `/profile` displays the patient's saved clinic contact details.
+
+Patients can ask the assistant to book, move, or cancel appointments. Appointment changes require a separate explicit confirmation.
