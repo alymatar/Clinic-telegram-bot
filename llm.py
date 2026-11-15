@@ -13,8 +13,8 @@ from appointments import save_appointment, prepare_save_appointment, check_free_
 from audit import log_event
 from usage_limits import (
     UsageLimitExceeded,
-    get_max_input_chars,
     record_llm_request,
+    validate_input_length,
 )
 
 load_dotenv(override=True)
@@ -385,11 +385,7 @@ def llm_answer(message: str, user_id: int) -> str:
     if not message or not message.strip():
         raise ValueError("Message must not be empty")
 
-    max_input_chars = get_max_input_chars()
-    if len(message) > max_input_chars:
-        raise ValueError(
-            f"Message is too long (maximum {max_input_chars} characters)"
-        )
+    validate_input_length(message)
 
     # Record an accepted LLM request atomically before doing memory/FAQ/model work.
     # A database error fails closed: never call the provider without checking limits.
