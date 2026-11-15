@@ -13,7 +13,7 @@ from conversation_store import save_name
 from appointments import (pending_handoffs, mark_handoff_notified, due_reminders,
                           mark_reminder_sent, get_pending_action, clear_pending_action,
                           confirm_pending_action, create_handoff, get_patient,
-                          clear_pending_profile_update)
+                          clear_pending_profile_update, ensure_telegram_account)
 import os
 import asyncio
 import logging
@@ -81,7 +81,16 @@ def is_authorized(update: Update) -> bool:
     if user is None or chat is None:
         return False
 
-    return chat.type == "private"
+    if chat.type != "private":
+        return False
+    try:
+        account = ensure_telegram_account(user.id)
+    except Exception:
+        log.exception("Could not verify Telegram account")
+        return False
+    if account.get("status") != "active":
+        return False
+    return True
 
 
 @idempotent_update
@@ -175,7 +184,6 @@ async def llm_messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     except requests.HTTPError as e:
         log.exception("LLM ERROR")
-        log.error("Model said: %s", getattr(e.response, "text", "")[:500])
         await message.reply_text("The model service could not complete the request.")
         return
     except requests.RequestException:
