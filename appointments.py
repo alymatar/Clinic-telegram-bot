@@ -105,6 +105,12 @@ def _conn():
             )
         c.execute("DROP TABLE patients_legacy")
 
+    # Older databases may not have stored the Telegram owner on bookings yet.
+    booking_columns = {row[1] for row in c.execute("PRAGMA table_info(bookings)")}
+    if "user_id" not in booking_columns:
+        c.execute("ALTER TABLE bookings ADD COLUMN user_id TEXT")
+        booking_columns.add("user_id")
+
     # Preserve existing Telegram ownership. Never infer ownership from a phone match.
     c.execute(
         """INSERT OR IGNORE INTO patient_accounts
@@ -115,9 +121,6 @@ def _conn():
     )
 
     booking_columns = {row[1] for row in c.execute("PRAGMA table_info(bookings)")}
-    if "user_id" not in booking_columns:
-        c.execute("ALTER TABLE bookings ADD COLUMN user_id TEXT")
-        booking_columns.add("user_id")
     if "account_id" not in booking_columns:
         c.execute("ALTER TABLE bookings ADD COLUMN account_id INTEGER")
     c.execute(
