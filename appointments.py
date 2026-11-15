@@ -777,9 +777,16 @@ def save_appointment(name, phone, day, time, user_id):
     try:
         with _conn() as c:
             cur = c.execute(
-                "INSERT INTO bookings (name, phone, day, slot, created, user_id, account_id) VALUES (?,?,?,?,?,?,?)",
+                """INSERT INTO bookings (name, phone, day, slot, created, user_id, account_id)
+                   SELECT ?,?,?,?,?,?,?
+                   WHERE EXISTS (
+                       SELECT 1 FROM patient_accounts
+                       WHERE id=? AND status='active'
+                   )""",
                 (name.strip(), phone.strip(), free["date"], slot,
-                 now().isoformat(timespec="seconds"), str(user_id), account_id))
+                 now().isoformat(timespec="seconds"), str(user_id), account_id, account_id))
+            if cur.rowcount != 1:
+                return {"status": "not_saved", "reason": "Telegram account is not active"}
             record_event(c, actor_type="patient", actor_id=str(user_id),
                          action="appointment.booked", entity_type="appointment",
                          entity_id=str(cur.lastrowid), new_values={"date": free["date"], "time": slot})
