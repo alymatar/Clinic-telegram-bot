@@ -158,5 +158,45 @@ class PatientAccountSecurityTests(unittest.TestCase):
         ), 1)
 
 
+    def test_concurrent_profile_creation_links_one_patient_record(self):
+        barrier = threading.Barrier(5)
+        errors = []
+        lock = threading.Lock()
+
+        def worker(index):
+            try:
+                barrier.wait()
+                appointments.set_patient(88888, "Patient " + str(index), "+201000000001")
+            except Exception as error:
+                with lock:
+                    errors.append(error)
+
+        threads = [threading.Thread(target=worker, args=(i,)) for i in range(5)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=15)
+        self.assertFalse(errors)
+        self.assertTrue(all(not thread.is_alive() for thread in threads))
+        self.assertEqual(self.scalar("SELECT COUNT(*) FROM patient_accounts"), 1)
+        self.assertEqual(self.scalar("SELECT COUNT(*) FROM patients"), 1)
+        self.assertEqual(self.scalar(
+            "SELECT COUNT(*) FROM audit_logs WHERE action='account.linked'"
+        ), 1)
+
+    def test_booking_is_persisted_with_own_account_id(self):
+        result = appointments.save_appointment(
+            "Ahmed", "+201000000001", "2099-01-01", "10:00", 10001
+        )
+        self.assertEqual(result["status"], "saved")
+        account_id = appointments.ensure_telegram_account(10001)["account_id"]
+        with sqlite3.connect(self.database) as connection:
+            row = connection.execute(
+                "SELECT user_id, account_id FROM bookings WHERE id=?",
+                (result["appointment_id"],),
+            ).fetchone()
+        self.assertEqual(row, ("10001", account_id))
+
+
 if __name__ == "__main__":
     unittest.main()
