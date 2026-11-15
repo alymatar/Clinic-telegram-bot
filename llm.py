@@ -469,12 +469,17 @@ def llm_answer(message: str, user_id: int) -> str:
                 safe_args = {k: arguments[k] for k in
                              ("appointment_id", "date", "time", "new_date", "new_time", "field", "include_history")
                              if k in arguments}
-                result_status = str(tool_result.get("status", "completed"))
-                good = {"saved", "saved_profile", "confirmation_required", "awaiting_value", "queued",
-                        "already_sent", "ok", "found", "none"}
-                bad = {"error", "not_saved", "not_done", "no_profile", "no_pending_action"}
-                audit_status = "success" if result_status in good else ("rejected" if result_status in bad else "completed")
-                safe_result = {k: tool_result[k] for k in ("appointment_id", "handoff_id") if k in tool_result}
+                if isinstance(tool_result, dict):
+                    result_status = str(tool_result.get("status", "completed"))
+                    good = {"saved", "saved_profile", "confirmation_required", "awaiting_value", "queued",
+                            "already_sent", "ok", "found", "none"}
+                    bad = {"error", "not_saved", "not_done", "no_profile", "no_pending_action"}
+                    audit_status = "success" if result_status in good else ("rejected" if result_status in bad else "completed")
+                    safe_result = {k: tool_result[k] for k in ("appointment_id", "handoff_id") if k in tool_result}
+                else:
+                    result_status = "returned_" + type(tool_result).__name__
+                    audit_status = "success"
+                    safe_result = {}
                 log_event(actor_type="assistant", actor_id=str(user_id), action="ai.tool.executed",
                           entity_type="ai_tool", entity_id=str(tool_name or "unknown"), status=audit_status,
                           metadata={"arguments": safe_args, "result_status": result_status, **safe_result})
