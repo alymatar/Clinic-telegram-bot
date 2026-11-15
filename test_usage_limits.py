@@ -100,6 +100,13 @@ class UsageLimitTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 usage_limits.check_and_record_request(1, value, 5, now=1000)
 
+    def test_input_length_accepts_boundary_and_rejects_over_limit(self):
+        with patch.dict(os.environ, {"LLM_MAX_INPUT_CHARS": "2000"}):
+            self.assertEqual(usage_limits.validate_input_length("x" * 1999), 1999)
+            self.assertEqual(usage_limits.validate_input_length("x" * 2000), 2000)
+            with self.assertRaises(usage_limits.InputTooLong):
+                usage_limits.validate_input_length("x" * 2001)
+
     def test_environment_settings_and_input_limit(self):
         with patch.dict(os.environ, {
             "LLM_USER_REQUESTS_PER_MINUTE": "7",
