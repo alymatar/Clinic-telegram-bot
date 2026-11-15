@@ -1,8 +1,9 @@
 """Append-only audit logging for clinic operations.
 
-Do not store chat transcripts, patient names, phone numbers, API keys, or
-free-form patient messages in audit metadata. Domain changes should call
-record_event(connection, ...) inside the same transaction as the change.
+Do not store chat transcripts, API keys, or free-form patient messages.
+Patient profile audit events may contain the actual changed name/phone values
+in old_values/new_values; restrict access to the database and its backups.
+Domain changes should call record_event(connection, ...) inside the same transaction.
 """
 import json
 import sqlite3
