@@ -53,6 +53,10 @@ def _conn():
         reason TEXT NOT NULL, last_message TEXT, urgent INTEGER NOT NULL DEFAULT 0,
         created TEXT NOT NULL, notified INTEGER NOT NULL DEFAULT 0)""")
 
+    # Serialize schema migration so two first-time updates cannot migrate the
+    # legacy tables simultaneously.
+    c.execute("BEGIN IMMEDIATE")
+
     # Separate patient records from Telegram account identities.
     tables = {row[0] for row in c.execute(
         "SELECT name FROM sqlite_master WHERE type='table'"
@@ -130,6 +134,7 @@ def _conn():
     c.execute("CREATE INDEX IF NOT EXISTS idx_bookings_user_day ON bookings(user_id, day, slot)")
     c.execute("CREATE INDEX IF NOT EXISTS idx_bookings_account_day ON bookings(account_id, day, slot)")
     ensure_schema(c)
+    c.commit()
     return c
 
 def _normalize_telegram_user_id(user_id):
@@ -143,31 +148,30 @@ def _normalize_telegram_user_id(user_id):
 
 def _get_or_create_account(connection, user_id):
     telegram_user_id = _normalize_telegram_user_id(user_id)
+    created_at = now().isoformat(timespec="seconds")
+    cursor = connection.execute(
+        """INSERT OR IGNORE INTO patient_accounts(telegram_user_id, status, created_at)
+           VALUES (?, 'active', ?)""",
+        (telegram_user_id, created_at),
+    )
     row = connection.execute(
         "SELECT id, status, patient_id FROM patient_accounts WHERE telegram_user_id=?",
         (telegram_user_id,),
     ).fetchone()
-    if row:
-        return {"account_id": row[0], "status": row[1], "patient_id": row[2]}
-
-    created_at = now().isoformat(timespec="seconds")
-    cursor = connection.execute(
-        """INSERT INTO patient_accounts(telegram_user_id, status, created_at)
-           VALUES (?, 'active', ?)""",
-        (telegram_user_id, created_at),
-    )
-    account_id = cursor.lastrowid
-    record_event(
-        connection, actor_type="telegram", actor_id=telegram_user_id,
-        action="account.created", entity_type="telegram_account",
-        entity_id=str(account_id), metadata={"identity_source": "telegram_user_id"},
-    )
-    return {"account_id": account_id, "status": "active", "patient_id": None}
-
+    if row is None:
+        raise RuntimeError("Telegram account could not be created or loaded")
+    if cursor.rowcount == 1:
+        record_event(
+            connection, actor_type="telegram", actor_id=telegram_user_id,
+            action="account.created", entity_type="telegram_account",
+            entity_id=str(row[0]), metadata={"identity_source": "telegram_user_id"},
+        )
+    return {"account_id": row[0], "status": row[1], "patient_id": row[2]}
 
 def ensure_telegram_account(user_id):
     """Create an account for a private Telegram identity, or report its status."""
     with _conn() as c:
+        c.execute("BEGIN IMMEDIATE")
         account = _get_or_create_account(c, user_id)
         if account["status"] != "active":
             record_event(
@@ -186,6 +190,7 @@ def revoke_telegram_account(user_id, *, actor_id, reason="operator_revoked"):
     if not actor:
         raise ValueError("An operator actor_id is required")
     with _conn() as c:
+        c.execute("BEGIN IMMEDIATE")
         row = c.execute(
             "SELECT id, status FROM patient_accounts WHERE telegram_user_id=?",
             (telegram_user_id,),
@@ -246,6 +251,7 @@ def set_patient(user_id, name, phone):
         return {"status": "not_saved", "reason": "need a name of 2 to 100 characters and a phone with 7 to 15 digits"}
 
     with _conn() as c:
+        c.execute("BEGIN IMMEDIATE")
         account = _get_or_create_account(c, telegram_user_id)
         if account["status"] != "active":
             record_event(
