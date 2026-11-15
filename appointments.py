@@ -115,6 +115,9 @@ def _conn():
     )
 
     booking_columns = {row[1] for row in c.execute("PRAGMA table_info(bookings)")}
+    if "user_id" not in booking_columns:
+        c.execute("ALTER TABLE bookings ADD COLUMN user_id TEXT")
+        booking_columns.add("user_id")
     if "account_id" not in booking_columns:
         c.execute("ALTER TABLE bookings ADD COLUMN account_id INTEGER")
     c.execute(
