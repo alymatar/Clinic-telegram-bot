@@ -20,6 +20,7 @@ import logging
 import requests
 import re
 import unicodedata
+from audit import log_event
 
 logging.basicConfig(level=logging.INFO)
 logging.getLogger("httpx").setLevel(logging.WARNING)  # keeps the bot token out of the logs
@@ -87,6 +88,11 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     message = update.message
     if message is None:
         return
+    try:
+        log_event(actor_type="patient", actor_id=str(update.effective_user.id),
+                  action="bot.started", entity_type="telegram_user", entity_id=str(update.effective_user.id))
+    except Exception:
+        log.exception("AUDIT LOG ERROR for /start")
     await message.reply_text("Hi there! How can I help you today?")
 
 
@@ -135,10 +141,10 @@ async def llm_messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await message.reply_text(confirmation_reply(result))
             return
         if choice == "no":
-            clear_pending_action(update.effective_user.id)
+            clear_pending_action(update.effective_user.id, reason="patient_declined")
             await message.reply_text("Okay, I cancelled that pending appointment action.")
             return
-        clear_pending_action(update.effective_user.id)
+        clear_pending_action(update.effective_user.id, reason="superseded_by_new_message")
     try:
         answer = await asyncio.to_thread(
             llm_answer,
@@ -188,8 +194,15 @@ async def notify_staff(context, handoff_ids=None):
         try:
             await context.bot.send_message(chat_id=staff_id, text=text)
             delivered.add(h["id"])
-        except Exception:
+        except Exception as notify_error:
             log.exception("STAFF NOTIFY ERROR (will retry on the next message)")
+            try:
+                log_event(actor_type="system", actor_id="staff_notification",
+                          action="handoff.notification_failed", entity_type="handoff",
+                          entity_id=str(h["id"]), status="failed",
+                          metadata={"error_type": type(notify_error).__name__})
+            except Exception:
+                log.exception("AUDIT LOG ERROR for failed handoff notification")
             continue
         try:
             mark_handoff_notified(h["id"])
@@ -221,8 +234,14 @@ async def reset_conversation(update: Update, context: ContextTypes.DEFAULT_TYPE)
         return
 
     clear_memory(update.effective_user.id)
-    clear_pending_action(update.effective_user.id)
+    clear_pending_action(update.effective_user.id, reason="conversation_reset")
     clear_pending_profile_update(update.effective_user.id)
+    try:
+        log_event(actor_type="patient", actor_id=str(update.effective_user.id),
+                  action="conversation.reset", entity_type="telegram_user",
+                  entity_id=str(update.effective_user.id))
+    except Exception:
+        log.exception("AUDIT LOG ERROR for /reset")
 
     await message.reply_text("Conversation reset.")
 
@@ -244,6 +263,12 @@ async def set_user_name(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await message.reply_text(str(error))
         return
 
+    try:
+        log_event(actor_type="patient", actor_id=str(update.effective_user.id),
+                  action="conversation.display_name_updated", entity_type="telegram_user",
+                  entity_id=str(update.effective_user.id))
+    except Exception:
+        log.exception("AUDIT LOG ERROR for /name")
     await message.reply_text("I\u2019ll remember that name.")
 
 
@@ -257,6 +282,12 @@ async def show_patient_profile(update: Update, context: ContextTypes.DEFAULT_TYP
     if profile.get("status") != "found":
         await message.reply_text("No clinic profile is saved yet. Send your full name and phone number in a message first.")
         return
+    try:
+        log_event(actor_type="patient", actor_id=str(update.effective_user.id),
+                  action="patient.profile_viewed", entity_type="patient",
+                  entity_id=str(update.effective_user.id))
+    except Exception:
+        log.exception("AUDIT LOG ERROR for /profile")
     await message.reply_text(f"Clinic profile\nName: {profile['name']}\nPhone: {profile['phone']}")
 
 
@@ -276,8 +307,15 @@ async def reminder_loop(application):
                     await application.bot.send_message(chat_id=int(r["user_id"]), text=text)
                     mark_reminder_sent(r["booking_id"], r["day"], r["slot"])
                     log.info("reminder sent for booking %s", r["booking_id"])
-                except Exception:
+                except Exception as reminder_error:
                     log.exception("REMINDER SEND ERROR (will retry)")
+                    try:
+                        log_event(actor_type="system", actor_id="reminder_loop",
+                                  action="reminder.delivery_failed", entity_type="appointment",
+                                  entity_id=str(r["booking_id"]), status="failed",
+                                  metadata={"error_type": type(reminder_error).__name__})
+                    except Exception:
+                        log.exception("AUDIT LOG ERROR for failed reminder")
         except Exception:
             log.exception("REMINDER LOOP ERROR")
         await asyncio.sleep(300)
