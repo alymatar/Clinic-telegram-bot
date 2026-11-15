@@ -1,5 +1,6 @@
 import json
 import os
+import logging
 from datetime import datetime
 
 import requests
@@ -9,6 +10,7 @@ from calculator import calculate
 from conversation_store import add_exchange, clear_history, get_memory, get_name, save_summary, est_tokens
 from document_search import search_document
 from appointments import save_appointment, prepare_save_appointment, check_free_slots, now, get_patient, set_patient, prepare_patient_profile_update, update_patient_name, update_patient_phone, my_appointments, prepare_cancel_appointment, prepare_move_appointment, create_handoff
+from audit import log_event
 
 load_dotenv(override=True)
 
@@ -450,7 +452,34 @@ def llm_answer(message: str, user_id: int) -> str:
             if not isinstance(arguments, dict):
                 raise ValueError("Tool arguments must be an object")
 
-            tool_result = guarded_tool(tool_name, arguments, recent_user_text, user_id)
+            try:
+                tool_result = guarded_tool(tool_name, arguments, recent_user_text, user_id)
+            except Exception as tool_error:
+                try:
+                    safe_args = {k: arguments[k] for k in
+                                 ("appointment_id", "date", "time", "new_date", "new_time", "field", "include_history")
+                                 if k in arguments}
+                    log_event(actor_type="assistant", actor_id=str(user_id), action="ai.tool.executed",
+                              entity_type="ai_tool", entity_id=str(tool_name or "unknown"), status="failed",
+                              metadata={"arguments": safe_args, "error_type": type(tool_error).__name__})
+                except Exception:
+                    logging.getLogger("bot").exception("AUDIT LOG ERROR for failed AI tool")
+                raise
+            try:
+                safe_args = {k: arguments[k] for k in
+                             ("appointment_id", "date", "time", "new_date", "new_time", "field", "include_history")
+                             if k in arguments}
+                result_status = str(tool_result.get("status", "completed"))
+                good = {"saved", "saved_profile", "confirmation_required", "awaiting_value", "queued",
+                        "already_sent", "ok", "found", "none"}
+                bad = {"error", "not_saved", "not_done", "no_profile", "no_pending_action"}
+                audit_status = "success" if result_status in good else ("rejected" if result_status in bad else "completed")
+                safe_result = {k: tool_result[k] for k in ("appointment_id", "handoff_id") if k in tool_result}
+                log_event(actor_type="assistant", actor_id=str(user_id), action="ai.tool.executed",
+                          entity_type="ai_tool", entity_id=str(tool_name or "unknown"), status=audit_status,
+                          metadata={"arguments": safe_args, "result_status": result_status, **safe_result})
+            except Exception:
+                logging.getLogger("bot").exception("AUDIT LOG ERROR for AI tool")
             if tool_name in {"update_patient_name", "update_patient_phone", "save_patient"}:
                 if tool_result.get("status") not in ("saved_profile", "saved"):
                     tool_result = dict(tool_result)
