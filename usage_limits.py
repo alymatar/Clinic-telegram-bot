@@ -86,7 +86,7 @@ def check_and_record_request(user_id, per_minute_limit=None, per_24h_limit=None,
             (user_key, minute_cutoff, per_minute_limit),
         ).fetchall()
         if len(minute_rows) >= per_minute_limit:
-            retry = (minute_rows[0]["created_at"] + timedelta(seconds=WINDOW_SECONDS) - current).total_seconds()
+            retry = (minute_rows[0][0] + timedelta(seconds=WINDOW_SECONDS) - current).total_seconds()
             return False, max(1, int(retry + 0.999)), "minute"
 
         day_rows = connection.execute(
@@ -95,7 +95,7 @@ def check_and_record_request(user_id, per_minute_limit=None, per_24h_limit=None,
             (user_key, day_cutoff, per_24h_limit),
         ).fetchall()
         if len(day_rows) >= per_24h_limit:
-            retry = (day_rows[0]["created_at"] + timedelta(seconds=DAY_SECONDS) - current).total_seconds()
+            retry = (day_rows[0][0] + timedelta(seconds=DAY_SECONDS) - current).total_seconds()
             return False, max(1, int(retry + 0.999)), "24-hour"
 
         connection.execute(
