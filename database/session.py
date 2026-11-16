@@ -7,7 +7,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
-load_dotenv()
+load_dotenv(override=True)
 
 
 @lru_cache(maxsize=1)
