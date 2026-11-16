@@ -2,6 +2,37 @@
 
 A Telegram assistant for clinic FAQs, appointment booking, patient profiles, reminders, and human handoff. It uses an OpenAI-compatible LLM API and SQLite.
 
+## PostgreSQL database foundation
+
+The project is being rebuilt around PostgreSQL, SQLAlchemy 2.x, and Alembic. The initial schema covers patient records and Telegram accounts, appointments, reminders, handoffs, pending actions, audit events, Telegram update idempotency, LLM usage events, and conversation memory. The audit table has PostgreSQL triggers that reject UPDATE and DELETE statements.
+
+### Local PostgreSQL setup
+
+1. Install Docker Desktop (or provide your own PostgreSQL 16+ server).
+2. Copy `.env.example` to `.env` and set a strong `POSTGRES_PASSWORD`. Set the same password in `DATABASE_URL`.
+3. Start PostgreSQL:
+
+   ```bash
+   docker compose up -d db
+   ```
+
+4. Install dependencies and create the schema:
+
+   ```bash
+   python -m pip install -r requirements.txt
+   alembic upgrade head
+   ```
+
+5. Check the database connection:
+
+   ```bash
+   python -c "from database.session import check_database_connection; print(check_database_connection())"
+   ```
+
+`DATABASE_URL`, Telegram credentials, LLM credentials, and staff identifiers are environment configuration and must stay in `.env` or the deployment platform's secret manager. Never commit `.env`.
+
+**Rebuild status:** the PostgreSQL schema, SQLAlchemy session factory, Alembic initial revision, Docker Compose service, and PostgreSQL CI setup are in place. Application repositories and bot services are still being converted from the legacy SQLite modules; do not run the bot against PostgreSQL yet. The old SQLite implementation is not being used as a data migration source because this project is being reset before real patient data is entered.
+
 ## Main files
 
 | File | Purpose |
