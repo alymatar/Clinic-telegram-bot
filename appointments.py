@@ -789,19 +789,21 @@ def save_appointment(name, phone, day, time, user_id):
                 "free_slots": free["free_slots"]}
     try:
         with _conn() as c:
+            # Lock the account row so revocation and booking have a clear order:
+            # a booking either commits before revocation, or observes the revoked state.
+            active_account = c.execute(
+                "SELECT id FROM patient_accounts WHERE id=? AND status='active' FOR UPDATE",
+                (account_id,),
+            ).fetchone()
+            if active_account is None:
+                return {"status": "not_saved", "reason": "Telegram account is not active"}
             cur = c.execute(
                 """INSERT INTO bookings (name, phone, day, slot, created, user_id, account_id)
-                   SELECT ?,?,?,?,?,?,?
-                   WHERE EXISTS (
-                       SELECT 1 FROM patient_accounts
-                       WHERE id=? AND status='active'
-                   ) RETURNING id""",
+                   VALUES (?,?,?,?,?,?,?) RETURNING id""",
                 (name.strip(), phone.strip(), free["date"], slot,
-                 now().isoformat(timespec="seconds"), str(user_id), account_id, account_id))
-            inserted = cur.fetchone()
-            if inserted is None:
-                return {"status": "not_saved", "reason": "Telegram account is not active"}
-            booking_id = inserted[0]
+                 now().isoformat(timespec="seconds"), str(user_id), account_id),
+            )
+            booking_id = cur.fetchone()[0]
             record_event(c, actor_type="patient", actor_id=str(user_id),
                          action="appointment.booked", entity_type="appointment",
                          entity_id=str(booking_id), new_values={"date": free["date"], "time": slot})
