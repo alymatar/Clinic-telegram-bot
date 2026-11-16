@@ -3,14 +3,14 @@ import threading
 import unittest
 from unittest.mock import patch
 
+from database.testing import reset_tables
 import usage_limits
 from database.connection import connect
 
 
 class UsageLimitTests(unittest.TestCase):
     def setUp(self):
-        with connect() as connection:
-            connection.execute("TRUNCATE llm_usage_events RESTART IDENTITY")
+        reset_tables("llm_usage_events")
 
     def count(self, user_id):
         with connect() as connection:
