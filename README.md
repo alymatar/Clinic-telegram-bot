@@ -124,6 +124,18 @@ python -m unittest discover -v
 
 The integration tests require a disposable PostgreSQL database configured by `DATABASE_URL`; its database name must end in `_test` (the CI database is `clinic_bot_test`). A safety helper refuses to truncate tables in any other database unless `ALLOW_DESTRUCTIVE_TEST_DATABASE=1` is explicitly set. Never set that override for a production database.
 
+For local Docker development, create a separate test database and temporarily point the test process at it (PowerShell):
+
+```powershell
+docker compose exec db createdb -U clinic_bot clinic_bot_test
+$env:DATABASE_URL = "postgresql+psycopg://clinic_bot:YOUR_PASSWORD@localhost:5432/clinic_bot_test"
+alembic upgrade head
+python -m unittest discover -v
+Remove-Item Env:DATABASE_URL
+```
+
+Replace `YOUR_PASSWORD` with the password from `.env` (URL-encode special characters). Removing the temporary environment variable restores the application URL from `.env`.
+
 ## Main files
 
 | File | Purpose |
