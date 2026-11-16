@@ -19,8 +19,10 @@ class DatabaseModelTests(unittest.TestCase):
         self.assertTrue(accounts.columns["telegram_user_id"].unique)
         self.assertTrue(accounts.columns["patient_id"].unique)
 
-    def test_booking_slot_is_unique(self):
+    def test_booking_slot_is_unique_and_ownership_is_required(self):
         bookings = Base.metadata.tables["bookings"]
+        self.assertFalse(bookings.columns["user_id"].nullable)
+        self.assertFalse(bookings.columns["account_id"].nullable)
         unique_columns = {
             tuple(column.name for column in constraint.columns)
             for constraint in bookings.constraints
