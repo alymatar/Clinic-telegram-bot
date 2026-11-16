@@ -120,6 +120,22 @@ class PostgreSQLAppointmentWorkflowTests(unittest.TestCase):
             count = connection.execute("SELECT COUNT(*) FROM handoffs").fetchone()[0]
         self.assertEqual(count, 1)
 
+    def test_urgent_handoff_escalation_requeues_staff_notification(self):
+        first = appointments.create_handoff(70001, "general request", "initial message")
+        self.assertEqual(first["status"], "queued")
+        appointments.mark_handoff_notified(first["handoff_id"])
+
+        escalated = appointments.create_handoff(
+            70001, "urgent pain escalation", "severe pain", urgent=True)
+        self.assertEqual(escalated["status"], "queued")
+        self.assertEqual(escalated["handoff_id"], first["handoff_id"])
+        with connect() as connection:
+            row = connection.execute(
+                "SELECT urgent, notified, reason, last_message FROM handoffs WHERE id=?",
+                (first["handoff_id"],),
+            ).fetchone()
+        self.assertEqual(row, (True, False, "urgent pain escalation", "severe pain"))
+
     def test_slots_never_extend_past_closing_time(self):
         with patch.dict("os.environ", {
             "CLINIC_OPEN_HOUR": "10",
