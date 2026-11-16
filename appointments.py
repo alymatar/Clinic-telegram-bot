@@ -95,7 +95,6 @@ def revoke_telegram_account(user_id, *, actor_id, reason="operator_revoked"):
     if reason_code not in {"account_compromised", "patient_requested", "operator_revoked", "other"}:
         raise ValueError("reason must be an approved account-revocation code")
     with _conn() as c:
-        c.execute("BEGIN IMMEDIATE")
         row = c.execute(
             "SELECT id, status FROM patient_accounts WHERE telegram_user_id=?",
             (telegram_user_id,),
@@ -156,7 +155,6 @@ def set_patient(user_id, name, phone):
         return {"status": "not_saved", "reason": "need a name of 2 to 100 characters and a phone with 7 to 15 digits"}
 
     with _conn() as c:
-        c.execute("BEGIN IMMEDIATE")
         account = _get_or_create_account(c, telegram_user_id)
         if account["status"] != "active":
             record_event(
@@ -433,12 +431,10 @@ def clear_pending_action(user_id, reason="cleared"):
 
 
 def confirm_pending_action(user_id):
-    # Claim the pending action atomically so two near-simultaneous YES messages
-    # cannot both execute it.
+    # Lock the pending row so concurrent confirmations cannot both claim it.
     with _conn() as c:
-        c.execute("BEGIN IMMEDIATE")
         row = c.execute(
-            "SELECT action, details, created FROM pending_appointment_actions WHERE user_id=?",
+            "SELECT action, details, created FROM pending_appointment_actions WHERE user_id=? FOR UPDATE",
             (str(user_id),),
         ).fetchone()
         if not row:
@@ -699,7 +695,7 @@ def save_appointment(name, phone, day, time, user_id):
             record_event(c, actor_type="patient", actor_id=str(user_id),
                          action="appointment.booked", entity_type="appointment",
                          entity_id=str(booking_id), new_values={"date": free["date"], "time": slot})
-    except sqlite3.IntegrityError:   # someone booked the same slot a moment ago
+    except psycopg.errors.UniqueViolation:   # PostgreSQL rejected a concurrent slot conflict
         try:
             log_event(actor_type="patient", actor_id=str(user_id),
                       action="appointment.booking_failed", entity_type="appointment",
