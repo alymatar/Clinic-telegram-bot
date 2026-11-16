@@ -146,6 +146,15 @@ class PatientAccountSecurityTests(unittest.TestCase):
                      "2026-01-01T00:00:00", "10002", account_id),
                 )
 
+    def test_revoked_account_cannot_book_appointments(self):
+        appointments.set_patient(10001, "Ahmed", "+201000000001")
+        self.assertTrue(appointments.revoke_telegram_account(
+            10001, actor_id="clinic_operator", reason="operator_revoked"))
+        result = appointments.save_appointment(
+            "Ahmed", "+201000000001", "2099-01-03", "10:00", 10001)
+        self.assertEqual(result["status"], "not_saved")
+        self.assertEqual(self.scalar("SELECT COUNT(*) FROM bookings"), 0)
+
     def test_booking_is_persisted_with_own_account_id(self):
         appointments.set_patient(10001, "Ahmed", "+201000000001")
         result = appointments.save_appointment(
