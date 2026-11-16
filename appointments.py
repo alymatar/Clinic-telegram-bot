@@ -590,12 +590,15 @@ def create_handoff(user_id, reason, last_message="", urgent=False):
         ).fetchone()
         if recent and (now() - datetime.fromisoformat(recent[1])) < timedelta(minutes=10):
             if urgent and not recent[3]:
-                c.execute("UPDATE handoffs SET urgent=1, reason=?, last_message=? WHERE id=?",
-                          (str(reason)[:300], str(last_message)[:500], recent[0]))
+                c.execute(
+                    "UPDATE handoffs SET urgent=1, reason=?, last_message=?, notified=0 WHERE id=?",
+                    (str(reason)[:300], str(last_message)[:500], recent[0]),
+                )
                 record_event(c, actor_type="patient", actor_id=str(user_id),
                              action="handoff.escalated", entity_type="handoff",
                              entity_id=str(recent[0]), metadata={"urgent": True})
-            return {"status": "already_sent" if recent[2] else "queued",
+            return {"status": "queued" if urgent and not recent[3] else
+                    ("already_sent" if recent[2] else "queued"),
                     "handoff_id": recent[0], "clinic_phone": os.getenv("CLINIC_PHONE", "").strip(),
                     "profile_known": bool(name)}
         cursor = c.execute(
