@@ -533,7 +533,7 @@ def due_reminders():
     t_now = now()
     out = []
     with _conn() as c:
-        rows = c.execute("""SELECT b.id, b.name, b.phone, b.day, b.slot, b.created, b.user_id
+        rows = c.execute("""SELECT b.id, b.name, b.phone, b.day, b.slot, b.created, pa.telegram_user_id
                             FROM bookings b JOIN patient_accounts pa ON pa.id=b.account_id
                             WHERE pa.status='active'""").fetchall()
         sent = {(r[0], r[1], r[2]) for r in c.execute("SELECT booking_id, day, slot FROM reminders_sent")}
@@ -598,7 +598,7 @@ def _all_slots():
     t = datetime(2000, 1, 1, open_h)
     end = datetime(2000, 1, 1, close_h) if close_h < 24 else datetime(2000, 1, 2)
     out = []
-    while t < end:
+    while t + timedelta(minutes=slot) <= end:
         out.append(t.strftime("%H:%M"))
         t += timedelta(minutes=slot)
     return out
