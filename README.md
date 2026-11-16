@@ -108,8 +108,8 @@ No admin dashboard or HTTP admin API is included.
 Use PostgreSQL-native backup and restore tools. Example:
 
 ```bash
-pg_dump --format=custom --file=clinic.dump "$DATABASE_URL"
-pg_restore --clean --if-exists --dbname="$DATABASE_URL" clinic.dump
+pg_dump --format=custom --file=clinic.dump --host=localhost --port=5432 --username=clinic_bot clinic_bot
+pg_restore --dbname=clinic_bot --host=localhost --port=5432 --username=clinic_bot clinic.dump
 ```
 
 Test restores periodically in a separate database before relying on backups.
