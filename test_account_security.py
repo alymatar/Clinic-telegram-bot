@@ -1,5 +1,6 @@
 import threading
 import unittest
+from unittest.mock import patch
 
 import appointments
 from database.connection import connect
@@ -146,16 +147,50 @@ class PatientAccountSecurityTests(unittest.TestCase):
                 (result["appointment_id"],)).fetchone()
         self.assertEqual(row, ("10001", account_id))
 
-    def test_database_unique_constraint_rejects_double_booking(self):
+    def test_database_unique_constraint_rejects_concurrent_double_booking(self):
         appointments.set_patient(10001, "Ahmed", "+201000000001")
         appointments.set_patient(10002, "Mohamed", "+201000000002")
-        first = appointments.save_appointment(
-            "Ahmed", "+201000000001", "2099-01-03", "10:00", 10001)
-        second = appointments.save_appointment(
-            "Mohamed", "+201000000002", "2099-01-03", "10:00", 10002)
-        self.assertEqual(first["status"], "saved")
-        self.assertEqual(second["status"], "not_saved")
-        self.assertIn(second["reason"], {"that time is already taken", "that time was just taken"})
+        barrier = threading.Barrier(2)
+        call_lock = threading.Lock()
+        call_count = [0]
+        original_check = appointments.check_free_slots
+
+        def synchronized_check(day, around=None):
+            result = original_check(day, around)
+            with call_lock:
+                should_wait = call_count[0] < 2
+                call_count[0] += 1
+            if should_wait:
+                barrier.wait(timeout=10)
+            return result
+
+        results, errors = [], []
+        result_lock = threading.Lock()
+
+        def book(user_id, name, phone):
+            try:
+                result = appointments.save_appointment(
+                    name, phone, "2099-01-03", "10:00", user_id)
+                with result_lock:
+                    results.append(result)
+            except Exception as error:
+                with result_lock:
+                    errors.append(error)
+
+        with patch.object(appointments, "check_free_slots", side_effect=synchronized_check):
+            threads = [
+                threading.Thread(target=book, args=(10001, "Ahmed", "+201000000001")),
+                threading.Thread(target=book, args=(10002, "Mohamed", "+201000000002")),
+            ]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=20)
+
+        self.assertFalse(errors)
+        self.assertTrue(all(not thread.is_alive() for thread in threads))
+        self.assertEqual([item["status"] for item in results].count("saved"), 1)
+        self.assertEqual([item["status"] for item in results].count("not_saved"), 1)
         self.assertEqual(self.scalar("SELECT COUNT(*) FROM bookings"), 1)
 
 
