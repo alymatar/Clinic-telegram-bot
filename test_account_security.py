@@ -150,9 +150,9 @@ class PatientAccountSecurityTests(unittest.TestCase):
         appointments.set_patient(10001, "Ahmed", "+201000000001")
         appointments.set_patient(10002, "Mohamed", "+201000000002")
         first = appointments.save_appointment(
-            "Ahmed", "+201000000001", "2099-01-02", "10:00", 10001)
+            "Ahmed", "+201000000001", "2099-01-03", "10:00", 10001)
         second = appointments.save_appointment(
-            "Mohamed", "+201000000002", "2099-01-02", "10:00", 10002)
+            "Mohamed", "+201000000002", "2099-01-03", "10:00", 10002)
         self.assertEqual(first["status"], "saved")
         self.assertEqual(second["status"], "not_saved")
         self.assertIn(second["reason"], {"that time is already taken", "that time was just taken"})
