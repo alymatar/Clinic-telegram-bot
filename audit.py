@@ -7,7 +7,9 @@ using the same transaction as the domain change.
 """
 from datetime import datetime, timezone
 
-from database.connection import connection_scope, sql
+from psycopg.types.json import Jsonb
+
+from database.connection import connection_scope
 
 
 def ensure_schema(connection=None):
@@ -18,14 +20,16 @@ def ensure_schema(connection=None):
 def record_event(connection, *, actor_type, actor_id=None, action, entity_type,
                  entity_id=None, status="success", old_values=None, new_values=None, metadata=None):
     connection.execute(
-        sql("""INSERT INTO audit_logs
+        """INSERT INTO audit_logs
         (occurred_at, actor_type, actor_id, action, entity_type, entity_id, status,
          old_values, new_values, metadata)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"""),
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (datetime.now(timezone.utc), str(actor_type),
          None if actor_id is None else str(actor_id), str(action), str(entity_type),
          None if entity_id is None else str(entity_id), str(status),
-         old_values, new_values, metadata),
+         Jsonb(old_values) if old_values is not None else None,
+         Jsonb(new_values) if new_values is not None else None,
+         Jsonb(metadata) if metadata is not None else None),
     )
 
 
@@ -58,7 +62,7 @@ def list_events(*, actor_type=None, actor_id=None, action=None, entity_type=None
 
     with connection_scope() as connection:
         rows = connection.execute(
-            sql("SELECT * FROM audit_logs" + where + " ORDER BY id DESC LIMIT ? OFFSET ?"),
+            "SELECT * FROM audit_logs" + where + " ORDER BY id DESC LIMIT ? OFFSET ?",
             (*values, limit, offset),
         ).fetchall()
     result = []
