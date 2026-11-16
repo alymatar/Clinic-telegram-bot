@@ -47,8 +47,19 @@ def session_scope():
 
 
 def check_database_connection() -> bool:
+    """Verify connectivity and that the application schema has been migrated."""
+    required_tables = (
+        "patients", "patient_accounts", "bookings", "reminders_sent", "handoffs",
+        "pending_appointment_actions", "pending_profile_updates", "audit_logs",
+        "telegram_processed_updates", "llm_usage_events", "messages", "summaries",
+        "user_profiles",
+    )
+    checks = " AND ".join(
+        "to_regclass('public." + table + "') IS NOT NULL"
+        for table in required_tables
+    )
     with get_engine().connect() as connection:
-        return connection.execute(text("SELECT 1")).scalar_one() == 1
+        return bool(connection.execute(text("SELECT " + checks)).scalar_one())
 
 
 def dispose_engine() -> None:
