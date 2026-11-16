@@ -1,27 +1,19 @@
 import os
-import sqlite3
-import tempfile
 import threading
 import unittest
-from pathlib import Path
 from unittest.mock import patch
 
 import usage_limits
+from database.connection import connect
 
 
 class UsageLimitTests(unittest.TestCase):
     def setUp(self):
-        self.temp_dir = tempfile.TemporaryDirectory()
-        self.database = Path(self.temp_dir.name) / "clinic.sqlite3"
-        self.db_patch = patch.object(usage_limits, "DB", self.database)
-        self.db_patch.start()
-
-    def tearDown(self):
-        self.db_patch.stop()
-        self.temp_dir.cleanup()
+        with connect() as connection:
+            connection.execute("TRUNCATE llm_usage_events RESTART IDENTITY")
 
     def count(self, user_id):
-        with sqlite3.connect(self.database) as connection:
+        with connect() as connection:
             return connection.execute(
                 "SELECT COUNT(*) FROM llm_usage_events WHERE user_id=?",
                 (str(user_id),),
@@ -43,25 +35,17 @@ class UsageLimitTests(unittest.TestCase):
 
     def test_minute_window_expires(self):
         for second in (0, 1):
-            self.assertTrue(usage_limits.check_and_record_request(
-                10, 2, 10, now=1000 + second
-            )[0])
-        self.assertTrue(usage_limits.check_and_record_request(
-            10, 2, 10, now=1061
-        )[0])
+            self.assertTrue(usage_limits.check_and_record_request(10, 2, 10, now=1000 + second)[0])
+        self.assertTrue(usage_limits.check_and_record_request(10, 2, 10, now=1061)[0])
 
     def test_daily_limit_is_rolling_24_hours(self):
         self.assertTrue(usage_limits.check_and_record_request(10, 10, 2, now=1000)[0])
         self.assertTrue(usage_limits.check_and_record_request(10, 10, 2, now=1001)[0])
-        allowed, retry, limit_type = usage_limits.check_and_record_request(
-            10, 10, 2, now=1002
-        )
+        allowed, retry, limit_type = usage_limits.check_and_record_request(10, 10, 2, now=1002)
         self.assertFalse(allowed)
         self.assertEqual(limit_type, "24-hour")
         self.assertGreater(retry, 0)
-        self.assertTrue(usage_limits.check_and_record_request(
-            10, 10, 2, now=87401
-        )[0])
+        self.assertTrue(usage_limits.check_and_record_request(10, 10, 2, now=87401)[0])
 
     def test_limits_are_independent_per_user(self):
         for _ in range(2):
@@ -71,22 +55,25 @@ class UsageLimitTests(unittest.TestCase):
 
     def test_concurrent_requests_cannot_exceed_limit(self):
         barrier = threading.Barrier(10)
-        results = []
+        results, errors = [], []
         lock = threading.Lock()
 
         def worker():
-            barrier.wait()
-            result = usage_limits.check_and_record_request(
-                55, per_minute_limit=3, per_24h_limit=20, now=5000
-            )[0]
-            with lock:
-                results.append(result)
+            try:
+                barrier.wait()
+                result = usage_limits.check_and_record_request(55, 3, 20, now=5000)[0]
+                with lock:
+                    results.append(result)
+            except Exception as error:
+                with lock:
+                    errors.append(error)
 
         threads = [threading.Thread(target=worker) for _ in range(10)]
         for thread in threads:
             thread.start()
         for thread in threads:
-            thread.join(timeout=15)
+            thread.join(timeout=20)
+        self.assertFalse(errors)
         self.assertTrue(all(not thread.is_alive() for thread in threads))
         self.assertEqual(results.count(True), 3)
         self.assertEqual(results.count(False), 7)
