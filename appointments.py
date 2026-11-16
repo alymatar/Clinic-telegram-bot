@@ -53,8 +53,8 @@ def _get_or_create_account(connection, user_id):
     telegram_user_id = _normalize_telegram_user_id(user_id)
     created_at = now().isoformat(timespec="seconds")
     cursor = connection.execute(
-        """INSERT OR IGNORE INTO patient_accounts(telegram_user_id, status, created_at)
-           VALUES (?, 'active', ?)""",
+        """INSERT INTO patient_accounts(telegram_user_id, status, created_at)
+           VALUES (?, 'active', ?) ON CONFLICT (telegram_user_id) DO NOTHING""",
         (telegram_user_id, created_at),
     )
     row = connection.execute(
@@ -554,7 +554,7 @@ def due_reminders():
 
 def mark_reminder_sent(booking_id, day, slot):
     with _conn() as c:
-        cur = c.execute("INSERT OR IGNORE INTO reminders_sent(booking_id,day,slot,sent) VALUES(?,?,?,?)",
+        cur = c.execute("INSERT INTO reminders_sent(booking_id,day,slot,sent) VALUES(?,?,?,?) ON CONFLICT DO NOTHING",
                         (booking_id, day, slot, now().isoformat(timespec="seconds")))
         if cur.rowcount:
             row = c.execute("SELECT account_id FROM bookings WHERE id=?", (booking_id,)).fetchone()
