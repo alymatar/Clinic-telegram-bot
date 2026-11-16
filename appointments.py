@@ -58,7 +58,7 @@ def _get_or_create_account(connection, user_id):
         (telegram_user_id, created_at),
     )
     row = connection.execute(
-        "SELECT id, status, patient_id FROM patient_accounts WHERE telegram_user_id=?",
+        "SELECT id, status, patient_id FROM patient_accounts WHERE telegram_user_id=? FOR UPDATE",
         (telegram_user_id,),
     ).fetchone()
     if row is None:
