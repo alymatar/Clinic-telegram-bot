@@ -54,10 +54,10 @@ def list_events(*, actor_type=None, actor_id=None, action=None, entity_type=None
             values.append(str(value))
     if since is not None:
         filters.append("occurred_at >= ?")
-        values.append(since)
+        values.append(datetime.fromisoformat(since.replace("Z", "+00:00")) if isinstance(since, str) else since)
     if until is not None:
         filters.append("occurred_at <= ?")
-        values.append(until)
+        values.append(datetime.fromisoformat(until.replace("Z", "+00:00")) if isinstance(until, str) else until)
     where = (" WHERE " + " AND ".join(filters)) if filters else ""
 
     with connection_scope() as connection:
