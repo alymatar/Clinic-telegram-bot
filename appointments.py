@@ -499,18 +499,27 @@ def confirm_pending_action(user_id):
                 }
 
         elif action == "move":
-            row, error = _my_upcoming_booking(user_id, details["appointment_id"])
-            if error:
-                result = error
-            elif row[3] == details["new_date"] and row[4] == details["new_time"]:
-                # Recover a move that committed before the process stopped.
+            account_id = _active_account_id(pending_connection, user_id)
+            current = None
+            if account_id is not None:
+                current = pending_connection.execute(
+                    "SELECT id, day, slot FROM bookings WHERE id=? AND account_id=?",
+                    (details["appointment_id"], account_id),
+                ).fetchone()
+            if current and current[1] == details["new_date"] and current[2] == details["new_time"]:
+                # Recover a move that committed before a crash, even if its new
+                # appointment time has since passed.
                 result = {
-                    "status": "moved", "appointment_id": row[0],
+                    "status": "moved", "appointment_id": current[0],
                     "old": {"date": details["old_date"], "time": details["old_time"]},
-                    "new": {"date": row[3], "time": row[4]},
+                    "new": {"date": current[1], "time": current[2]},
                 }
             else:
-                free = check_free_slots(details["new_date"])
+                row, error = _my_upcoming_booking(user_id, details["appointment_id"])
+                if error:
+                    result = error
+                else:
+                    free = check_free_slots(details["new_date"])
                 if free["status"] != "ok" or details["new_time"] not in free["free_slots"]:
                     result = {
                         "status": "not_done",
