@@ -58,6 +58,19 @@ def check_database_connection() -> bool:
         "to_regclass('public." + table + "') IS NOT NULL"
         for table in required_tables
     )
+    checks += " AND to_regclass('public.alembic_version') IS NOT NULL"
+    checks += """ AND EXISTS (
+        SELECT 1 FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
+        JOIN pg_namespace n ON n.oid=c.relnamespace
+        WHERE n.nspname='public' AND c.relname='audit_logs'
+          AND t.tgname='audit_logs_no_update' AND NOT t.tgisinternal
+    )"""
+    checks += """ AND EXISTS (
+        SELECT 1 FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
+        JOIN pg_namespace n ON n.oid=c.relnamespace
+        WHERE n.nspname='public' AND c.relname='audit_logs'
+          AND t.tgname='audit_logs_no_delete' AND NOT t.tgisinternal
+    )"""
     with get_engine().connect() as connection:
         return bool(connection.execute(text("SELECT " + checks)).scalar_one())
 
