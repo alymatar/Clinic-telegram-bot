@@ -7,10 +7,10 @@ from database.session import get_engine
 
 def sql(query):
     """Translate qmark placeholders and SQLite INSERT OR IGNORE syntax."""
-    ignored = bool(re.match(r"^\\s*INSERT\\s+OR\\s+IGNORE\\s+INTO\\b",
+    ignored = bool(re.match(r"^\s*INSERT\s+OR\s+IGNORE\s+INTO\b",
                             query, flags=re.IGNORECASE))
     if ignored:
-        query = re.sub(r"^\\s*INSERT\\s+OR\\s+IGNORE\\s+INTO\\b",
+        query = re.sub(r"^\s*INSERT\s+OR\s+IGNORE\s+INTO\b",
                        "INSERT INTO", query, count=1, flags=re.IGNORECASE)
         query = query.rstrip().rstrip(";") + " ON CONFLICT DO NOTHING"
     return query.replace("?", "%s")
