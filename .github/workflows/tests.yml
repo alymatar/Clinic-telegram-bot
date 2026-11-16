@@ -14,18 +14,18 @@ jobs:
       postgres:
         image: postgres:16
         env:
-          POSTGRES_DB: clinic_bot
-          POSTGRES_USER: clinic_bot
-          POSTGRES_PASSWORD: clinic_bot_test
+          POSTGRES_DB: clinic_bot_test
+          POSTGRES_USER: clinic_bot_test
+          POSTGRES_PASSWORD: clinic_bot_test_test
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U clinic_bot -d clinic_bot"
+          --health-cmd "pg_isready -U clinic_bot_test -d clinic_bot_test"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
     env:
-      DATABASE_URL: postgresql+psycopg://clinic_bot:clinic_bot_test@localhost:5432/clinic_bot
+      DATABASE_URL: postgresql+psycopg://clinic_bot_test:clinic_bot_test_test@localhost:5432/clinic_bot_test
       TELEGRAM_BOT_TOKEN: test
       DOCUMENT_PATH: clinic_faq.md
     steps:
