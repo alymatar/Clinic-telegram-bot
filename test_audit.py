@@ -1,5 +1,6 @@
 import unittest
 
+from database.testing import reset_tables
 import psycopg
 
 import audit
@@ -8,8 +9,7 @@ from database.connection import connect
 
 class AuditLogTests(unittest.TestCase):
     def setUp(self):
-        with connect() as connection:
-            connection.execute("TRUNCATE audit_logs RESTART IDENTITY")
+        reset_tables("audit_logs")
 
     def test_record_event_stores_structured_metadata(self):
         with connect() as connection:
