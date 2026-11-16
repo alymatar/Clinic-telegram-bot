@@ -1,5 +1,7 @@
 import threading
 import unittest
+from datetime import datetime
+from unittest.mock import patch
 
 from database.testing import reset_tables
 import appointments
@@ -95,6 +97,29 @@ class PostgreSQLAppointmentWorkflowTests(unittest.TestCase):
         with connect() as connection:
             count = connection.execute("SELECT COUNT(*) FROM handoffs").fetchone()[0]
         self.assertEqual(count, 1)
+
+    def test_slots_never_extend_past_closing_time(self):
+        with patch.dict("os.environ", {
+            "CLINIC_OPEN_HOUR": "10",
+            "CLINIC_CLOSE_HOUR": "11",
+            "CLINIC_SLOT_MINUTES": "40",
+            "CLINIC_CLOSED_DAYS": "fri",
+        }):
+            self.assertEqual(appointments._all_slots(), ["10:00"])
+
+    def test_reminder_recipient_comes_from_linked_telegram_account(self):
+        booked = appointments.save_appointment(
+            "Test Patient", "+201000000007", "2099-01-03", "10:00", 70001)
+        self.assertEqual(booked["status"], "saved")
+        with connect() as connection:
+            connection.execute(
+                "UPDATE bookings SET user_id='wrong-recipient', created=? WHERE id=?",
+                ("2099-01-01T00:00:00", booked["appointment_id"]),
+            )
+        with patch.object(appointments, "now", return_value=datetime(2099, 1, 2, 11, 0)):
+            reminders = appointments.due_reminders()
+        self.assertEqual(len(reminders), 1)
+        self.assertEqual(reminders[0]["user_id"], "70001")
 
     def _booking_count(self):
         with connect() as connection:
