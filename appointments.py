@@ -520,38 +520,41 @@ def confirm_pending_action(user_id):
                     result = error
                 else:
                     free = check_free_slots(details["new_date"])
-                if free["status"] != "ok" or details["new_time"] not in free["free_slots"]:
-                    result = {
-                        "status": "not_done",
-                        "reason": "the requested time is no longer available",
-                        "free_slots": free.get("free_slots", []),
-                    }
-                else:
-                    try:
-                        with _conn() as operation_connection:
-                            updated = operation_connection.execute(
-                                "UPDATE bookings SET day=?, slot=?, created=? WHERE id=? AND account_id=?",
-                                (free["date"], details["new_time"],
-                                 now().isoformat(timespec="seconds"), row[0], row[5]),
-                            )
-                            if updated.rowcount:
-                                record_event(
-                                    operation_connection, actor_type="patient", actor_id=str(user_id),
-                                    action="appointment.moved", entity_type="appointment",
-                                    entity_id=str(row[0]),
-                                    old_values={"date": row[3], "time": row[4]},
-                                    new_values={"date": free["date"], "time": details["new_time"]},
+                    if free["status"] != "ok" or details["new_time"] not in free["free_slots"]:
+                        result = {
+                            "status": "not_done",
+                            "reason": "the requested time is no longer available",
+                            "free_slots": free.get("free_slots", []),
+                        }
+                    else:
+                        try:
+                            with _conn() as operation_connection:
+                                updated = operation_connection.execute(
+                                    "UPDATE bookings SET day=?, slot=?, created=? WHERE id=? AND account_id=?",
+                                    (free["date"], details["new_time"],
+                                     now().isoformat(timespec="seconds"), row[0], row[5]),
                                 )
-                        if not updated.rowcount:
-                            result = {"status": "not_done", "reason": "the booking changed before it could be moved"}
-                        else:
-                            result = {
-                                "status": "moved", "appointment_id": row[0],
-                                "old": {"date": row[3], "time": row[4]},
-                                "new": {"date": free["date"], "time": details["new_time"]},
-                            }
-                    except psycopg.errors.UniqueViolation:
-                        result = {"status": "not_done", "reason": "that time was just taken"}
+                                if updated.rowcount:
+                                    record_event(
+                                        operation_connection, actor_type="patient", actor_id=str(user_id),
+                                        action="appointment.moved", entity_type="appointment",
+                                        entity_id=str(row[0]),
+                                        old_values={"date": row[3], "time": row[4]},
+                                        new_values={"date": free["date"], "time": details["new_time"]},
+                                    )
+                            if not updated.rowcount:
+                                result = {
+                                    "status": "not_done",
+                                    "reason": "the booking changed before it could be moved",
+                                }
+                            else:
+                                result = {
+                                    "status": "moved", "appointment_id": row[0],
+                                    "old": {"date": row[3], "time": row[4]},
+                                    "new": {"date": free["date"], "time": details["new_time"]},
+                                }
+                        except psycopg.errors.UniqueViolation:
+                            result = {"status": "not_done", "reason": "that time was just taken"}
 
         elif action == "book":
             account_id = _active_account_id(pending_connection, user_id)
