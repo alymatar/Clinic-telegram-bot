@@ -23,6 +23,7 @@ import unicodedata
 from audit import log_event
 from idempotency import idempotent_update, cleanup_processed_updates
 from usage_limits import InputTooLong, UsageLimitExceeded, get_max_input_chars
+from database.session import check_database_connection, dispose_engine
 
 logging.basicConfig(level=logging.INFO)
 logging.getLogger("httpx").setLevel(logging.WARNING)  # keeps the bot token out of the logs
@@ -84,7 +85,7 @@ async def is_authorized(update: Update) -> bool:
     if chat.type != "private":
         return False
     try:
-        account = ensure_telegram_account(user.id)
+        account = await asyncio.to_thread(ensure_telegram_account, user.id)
     except Exception:
         log.exception("Could not verify Telegram account")
         if update.effective_message:
@@ -126,9 +127,10 @@ async def llm_messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not message:
         return
     if URGENT_RE.search(message.text or ""):
-        clear_pending_action(update.effective_user.id)
+        await asyncio.to_thread(clear_pending_action, update.effective_user.id)
         try:
-            handoff = create_handoff(
+            handoff = await asyncio.to_thread(
+                create_handoff,
                 update.effective_user.id,
                 "URGENT keyword in patient message (pain/swelling/bleeding/emergency)",
                 message.text,
@@ -156,18 +158,18 @@ async def llm_messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
                      + "I can’t provide medical advice.")
         await message.reply_text(reply)
         return
-    pending = get_pending_action(update.effective_user.id)
+    pending = await asyncio.to_thread(get_pending_action, update.effective_user.id)
     if pending:
         choice = confirmation_choice(message.text)
         if choice == "yes":
-            result = confirm_pending_action(update.effective_user.id)
+            result = await asyncio.to_thread(confirm_pending_action, update.effective_user.id)
             await message.reply_text(confirmation_reply(result))
             return
         if choice == "no":
-            clear_pending_action(update.effective_user.id, reason="patient_declined")
+            await asyncio.to_thread(clear_pending_action, update.effective_user.id, reason="patient_declined")
             await message.reply_text("Okay, I cancelled that pending appointment action.")
             return
-        clear_pending_action(update.effective_user.id, reason="superseded_by_new_message")
+        await asyncio.to_thread(clear_pending_action, update.effective_user.id, reason="superseded_by_new_message")
     try:
         answer = await asyncio.to_thread(
             llm_answer,
@@ -218,7 +220,7 @@ async def notify_staff(context, handoff_ids=None):
         log.error("STAFF_TELEGRAM_ID must be a numeric Telegram chat ID; staff alerts remain pending")
         return set()
     delivered = set()
-    for h in pending_handoffs():
+    for h in await asyncio.to_thread(pending_handoffs):
         if handoff_ids is not None and h["id"] not in handoff_ids:
             continue
         text = (
@@ -241,7 +243,7 @@ async def notify_staff(context, handoff_ids=None):
                 log.exception("AUDIT LOG ERROR for failed handoff notification")
             continue
         try:
-            mark_handoff_notified(h["id"])
+            await asyncio.to_thread(mark_handoff_notified, h["id"])
         except Exception:
             # Telegram accepted the alert, so report it as delivered even if
             # the local acknowledgement fails and a later retry duplicates it.
@@ -271,9 +273,9 @@ async def reset_conversation(update: Update, context: ContextTypes.DEFAULT_TYPE)
     if message is None:
         return
 
-    clear_memory(update.effective_user.id)
-    clear_pending_action(update.effective_user.id, reason="conversation_reset")
-    clear_pending_profile_update(update.effective_user.id)
+    await asyncio.to_thread(clear_memory, update.effective_user.id)
+    await asyncio.to_thread(clear_pending_action, update.effective_user.id, reason="conversation_reset")
+    await asyncio.to_thread(clear_pending_profile_update, update.effective_user.id)
     try:
         log_event(actor_type="patient", actor_id=str(update.effective_user.id),
                   action="conversation.reset", entity_type="telegram_user",
@@ -297,7 +299,7 @@ async def set_user_name(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     try:
-        save_name(update.effective_user.id, " ".join(context.args))
+        await asyncio.to_thread(save_name, update.effective_user.id, " ".join(context.args))
     except ValueError as error:
         await message.reply_text(str(error))
         return
@@ -318,7 +320,7 @@ async def show_patient_profile(update: Update, context: ContextTypes.DEFAULT_TYP
     message = update.message
     if message is None:
         return
-    profile = get_patient(update.effective_user.id)
+    profile = await asyncio.to_thread(get_patient, update.effective_user.id)
     if profile.get("status") != "found":
         await message.reply_text("No clinic profile is saved yet. Send your full name and phone number in a message first.")
         return
@@ -336,7 +338,7 @@ async def reminder_loop(application):
     await asyncio.sleep(20)
     while True:
         try:
-            for r in due_reminders():
+            for r in await asyncio.to_thread(due_reminders):
                 text = (
                     f"\u062a\u0630\u0643\u064a\u0631: \u0639\u0646\u062f\u0643 \u0645\u0639\u0627\u062f \u0641\u064a \u0627\u0644\u0639\u064a\u0627\u062f\u0629 {r['day']} \u0627\u0644\u0633\u0627\u0639\u0629 {r['slot']}. "
                     "\u0644\u0648 \u0645\u062d\u062a\u0627\u062c \u062a\u0644\u063a\u064a \u0623\u0648 \u062a\u063a\u064a\u0631 \u0627\u0644\u0645\u0639\u0627\u062f \u0627\u0643\u062a\u0628\u0644\u064a.\n"
@@ -345,7 +347,7 @@ async def reminder_loop(application):
                 )
                 try:
                     await application.bot.send_message(chat_id=int(r["user_id"]), text=text)
-                    mark_reminder_sent(r["booking_id"], r["day"], r["slot"])
+                    await asyncio.to_thread(mark_reminder_sent, r["booking_id"], r["day"], r["slot"])
                     log.info("reminder sent for booking %s", r["booking_id"])
                 except Exception as reminder_error:
                     log.exception("REMINDER SEND ERROR (will retry)")
@@ -365,8 +367,27 @@ async def _post_init(application):
     application.bot_data["reminder_task"] = asyncio.create_task(reminder_loop(application))
 
 
+async def _post_shutdown(application):
+    task = application.bot_data.get("reminder_task")
+    if task:
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+    await asyncio.to_thread(dispose_engine)
+
+
 def main():
     config = load_config()
+    try:
+        if not check_database_connection():
+            raise RuntimeError("PostgreSQL health check returned false")
+    except Exception as error:
+        raise RuntimeError(
+            "Cannot start the bot: PostgreSQL is unavailable. Check DATABASE_URL "
+            "and run Alembic migrations before starting."
+        ) from error
     import os
     builder = (
         Application.builder()
@@ -379,7 +400,7 @@ def main():
     proxy = os.getenv("TELEGRAM_PROXY", "").strip()
     if proxy:  # example: http://127.0.0.1:10809 or socks5://127.0.0.1:1080
         builder = builder.proxy(proxy).get_updates_proxy(proxy)
-    application = builder.post_init(_post_init).build()
+    application = builder.post_init(_post_init).post_shutdown(_post_shutdown).build()
     application.add_handler(CommandHandler("start", start))
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, llm_messages))
     application.add_handler(CommandHandler("reset", reset_conversation))
