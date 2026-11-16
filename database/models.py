@@ -1,4 +1,4 @@
-from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, Identity, Index, String, Text, UniqueConstraint
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Identity, Index, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -15,7 +15,10 @@ class Patient(Base):
 
 class PatientAccount(Base):
     __tablename__ = "patient_accounts"
-    __table_args__ = (CheckConstraint("status IN ('active', 'revoked')", name="ck_patient_accounts_status"),)
+    __table_args__ = (
+        CheckConstraint("status IN ('active', 'revoked')", name="ck_patient_accounts_status"),
+        UniqueConstraint("id", "telegram_user_id", name="uq_patient_accounts_id_telegram_user_id"),
+    )
     id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
     telegram_user_id: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
     patient_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("patients.id", ondelete="RESTRICT"), unique=True)
@@ -29,6 +32,12 @@ class Booking(Base):
     __tablename__ = "bookings"
     __table_args__ = (
         UniqueConstraint("day", "slot", name="uq_bookings_day_slot"),
+        ForeignKeyConstraint(
+            ["account_id", "user_id"],
+            ["patient_accounts.id", "patient_accounts.telegram_user_id"],
+            name="fk_bookings_account_telegram_owner",
+            ondelete="RESTRICT",
+        ),
         Index("ix_bookings_account_day_slot", "account_id", "day", "slot"),
         Index("ix_bookings_telegram_day_slot", "user_id", "day", "slot"),
     )
@@ -39,7 +48,7 @@ class Booking(Base):
     slot: Mapped[str] = mapped_column(String(5), nullable=False)
     created: Mapped[str] = mapped_column(String(32), nullable=False)
     user_id: Mapped[str] = mapped_column(String(64), nullable=False)
-    account_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("patient_accounts.id", ondelete="RESTRICT"), nullable=False)
+    account_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
 
 
 class ReminderSent(Base):
