@@ -489,6 +489,9 @@ def create_handoff(user_id, reason, last_message="", urgent=False):
     name = prof.get("name") if prof.get("status") == "found" else None
     phone = prof.get("phone") if prof.get("status") == "found" else None
     with _conn() as c:
+        # Serialize the deduplication check for this patient across bot workers.
+        c.execute("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))",
+                  ("handoff:" + str(user_id),))
         # do not alert staff twice for the same patient within 10 minutes
         recent = c.execute(
             "SELECT id, created, notified, urgent FROM handoffs WHERE user_id=? ORDER BY id DESC LIMIT 1", (str(user_id),)
