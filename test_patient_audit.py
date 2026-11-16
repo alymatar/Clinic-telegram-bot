@@ -1,13 +1,13 @@
 import unittest
 
+from database.testing import reset_tables
 import appointments
 from database.connection import connect
 
 
 class PatientProfileAuditTests(unittest.TestCase):
     def setUp(self):
-        with connect() as connection:
-            connection.execute("TRUNCATE audit_logs, patient_accounts, patients RESTART IDENTITY CASCADE")
+        reset_tables("audit_logs", "patient_accounts", "patients")
 
     def read_profile_events(self):
         with connect() as connection:
