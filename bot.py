@@ -112,7 +112,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if message is None:
         return
     try:
-        log_event(actor_type="patient", actor_id=str(update.effective_user.id),
+        await asyncio.to_thread(log_event, actor_type="patient", actor_id=str(update.effective_user.id),
                   action="bot.started", entity_type="telegram_user", entity_id=str(update.effective_user.id))
     except Exception:
         log.exception("AUDIT LOG ERROR for /start")
@@ -235,7 +235,7 @@ async def notify_staff(context, handoff_ids=None):
         except Exception as notify_error:
             log.exception("STAFF NOTIFY ERROR (will retry on the next message)")
             try:
-                log_event(actor_type="system", actor_id="staff_notification",
+                await asyncio.to_thread(log_event, actor_type="system", actor_id="staff_notification",
                           action="handoff.notification_failed", entity_type="handoff",
                           entity_id=str(h["id"]), status="failed",
                           metadata={"error_type": type(notify_error).__name__})
@@ -277,7 +277,7 @@ async def reset_conversation(update: Update, context: ContextTypes.DEFAULT_TYPE)
     await asyncio.to_thread(clear_pending_action, update.effective_user.id, reason="conversation_reset")
     await asyncio.to_thread(clear_pending_profile_update, update.effective_user.id)
     try:
-        log_event(actor_type="patient", actor_id=str(update.effective_user.id),
+        await asyncio.to_thread(log_event, actor_type="patient", actor_id=str(update.effective_user.id),
                   action="conversation.reset", entity_type="telegram_user",
                   entity_id=str(update.effective_user.id))
     except Exception:
@@ -305,7 +305,7 @@ async def set_user_name(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     try:
-        log_event(actor_type="patient", actor_id=str(update.effective_user.id),
+        await asyncio.to_thread(log_event, actor_type="patient", actor_id=str(update.effective_user.id),
                   action="conversation.display_name_updated", entity_type="telegram_user",
                   entity_id=str(update.effective_user.id))
     except Exception:
@@ -325,7 +325,7 @@ async def show_patient_profile(update: Update, context: ContextTypes.DEFAULT_TYP
         await message.reply_text("No clinic profile is saved yet. Send your full name and phone number in a message first.")
         return
     try:
-        log_event(actor_type="patient", actor_id=str(update.effective_user.id),
+        await asyncio.to_thread(log_event, actor_type="patient", actor_id=str(update.effective_user.id),
                   action="patient.profile_viewed", entity_type="patient",
                   entity_id=str(update.effective_user.id))
     except Exception:
@@ -352,7 +352,7 @@ async def reminder_loop(application):
                 except Exception as reminder_error:
                     log.exception("REMINDER SEND ERROR (will retry)")
                     try:
-                        log_event(actor_type="system", actor_id="reminder_loop",
+                        await asyncio.to_thread(log_event, actor_type="system", actor_id="reminder_loop",
                                   action="reminder.delivery_failed", entity_type="appointment",
                                   entity_id=str(r["booking_id"]), status="failed",
                                   metadata={"error_type": type(reminder_error).__name__})
