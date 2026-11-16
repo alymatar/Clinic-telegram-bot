@@ -61,14 +61,16 @@ def list_events(*, actor_type=None, actor_id=None, action=None, entity_type=None
     where = (" WHERE " + " AND ".join(filters)) if filters else ""
 
     with connection_scope() as connection:
-        rows = connection.execute(
+        cursor = connection.execute(
             "SELECT * FROM audit_logs" + where + " ORDER BY id DESC LIMIT ? OFFSET ?",
             (*values, limit, offset),
-        ).fetchall()
+        )
+        columns = [column.name for column in cursor.description]
+        rows = cursor.fetchall()
     result = []
     for row in rows:
-        item = dict(row)
-        if "metadata" in item:
-            item["event_metadata"] = item.pop("metadata")
+        item = dict(zip(columns, row))
+        return_metadata = item.pop("metadata", None)
+        item["metadata"] = return_metadata
         result.append(item)
     return result
