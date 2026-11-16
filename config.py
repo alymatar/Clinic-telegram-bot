@@ -15,7 +15,7 @@ def load_config():
     if not document_path:
         raise ValueError("DOCUMENT_PATH is required")
 
-    if not database_url.startswith(("postgresql://", "postgresql+psycopg://")):
+    if not database_url.startswith("postgresql+psycopg://"):
         raise ValueError("DATABASE_URL must be configured for PostgreSQL")
 
     return {
