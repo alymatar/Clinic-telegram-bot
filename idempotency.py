@@ -1,4 +1,5 @@
 """Durable at-most-once processing for incoming Telegram updates."""
+import asyncio
 import functools
 import logging
 from datetime import datetime, timedelta, timezone
@@ -75,7 +76,7 @@ def idempotent_update(handler):
             raise ValueError("Telegram update is missing a valid update_id")
 
         # Fail closed if PostgreSQL is unavailable or the ID was already claimed.
-        if not claim_update(update_id):
+        if not await asyncio.to_thread(claim_update, update_id):
             log.info("Ignoring duplicate Telegram update_id=%s", update_id)
             return None
 
@@ -83,14 +84,14 @@ def idempotent_update(handler):
             result = await handler(update, context)
         except Exception as error:
             try:
-                if not mark_update_failed(update_id, error):
+                if not await asyncio.to_thread(mark_update_failed, update_id, error):
                     log.error("Could not mark failed update_id=%s as failed", update_id)
             except Exception:
                 log.exception("Could not persist failed status for update_id=%s", update_id)
             raise
         else:
             try:
-                if not mark_update_completed(update_id):
+                if not await asyncio.to_thread(mark_update_completed, update_id):
                     log.critical("Could not mark update_id=%s completed; duplicate remains blocked", update_id)
             except Exception:
                 # Do not replay a handler whose external side effects may have happened.
