@@ -4,14 +4,14 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+from database.testing import reset_tables
 import idempotency
 from database.connection import connect
 
 
 class UpdateIdempotencyTests(unittest.TestCase):
     def setUp(self):
-        with connect() as connection:
-            connection.execute("TRUNCATE telegram_processed_updates")
+        reset_tables("telegram_processed_updates")
 
     def rows(self):
         with connect() as connection:
