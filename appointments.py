@@ -603,7 +603,7 @@ def create_handoff(user_id, reason, last_message="", urgent=False):
         if recent and (now() - datetime.fromisoformat(recent[1])) < timedelta(minutes=10):
             if urgent and not recent[3]:
                 c.execute(
-                    "UPDATE handoffs SET urgent=1, reason=?, last_message=?, notified=0 WHERE id=?",
+                    "UPDATE handoffs SET urgent=TRUE, reason=?, last_message=?, notified=FALSE WHERE id=?",
                     (str(reason)[:300], str(last_message)[:500], recent[0]),
                 )
                 record_event(c, actor_type="patient", actor_id=str(user_id),
@@ -677,7 +677,7 @@ def mark_reminder_sent(booking_id, day, slot):
 def pending_handoffs():
     with _conn() as c:
         rows = c.execute(
-            "SELECT id,user_id,name,phone,reason,last_message,urgent,created FROM handoffs WHERE notified=0 ORDER BY id"
+            "SELECT id,user_id,name,phone,reason,last_message,urgent,created FROM handoffs WHERE notified=FALSE ORDER BY id"
         ).fetchall()
     return [dict(zip(("id", "user_id", "name", "phone", "reason", "last_message", "urgent", "created"), r)) for r in rows]
 
@@ -685,7 +685,7 @@ def pending_handoffs():
 def mark_handoff_notified(handoff_id):
     with _conn() as c:
         row = c.execute("SELECT user_id FROM handoffs WHERE id=?", (handoff_id,)).fetchone()
-        cur = c.execute("UPDATE handoffs SET notified=1 WHERE id=?", (handoff_id,))
+        cur = c.execute("UPDATE handoffs SET notified=TRUE WHERE id=?", (handoff_id,))
         if cur.rowcount and row:
             record_event(c, actor_type="system", actor_id="staff_notification",
                          action="handoff.notified", entity_type="handoff", entity_id=str(handoff_id),
