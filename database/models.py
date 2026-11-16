@@ -38,8 +38,8 @@ class Booking(Base):
     day: Mapped[str] = mapped_column(String(10), nullable=False)
     slot: Mapped[str] = mapped_column(String(5), nullable=False)
     created: Mapped[str] = mapped_column(String(32), nullable=False)
-    user_id: Mapped[str | None] = mapped_column(String(64))
-    account_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("patient_accounts.id", ondelete="RESTRICT"))
+    user_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    account_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("patient_accounts.id", ondelete="RESTRICT"), nullable=False)
 
 
 class ReminderSent(Base):
