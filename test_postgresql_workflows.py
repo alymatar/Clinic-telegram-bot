@@ -1,6 +1,7 @@
 import threading
 import unittest
 
+from database.testing import reset_tables
 import appointments
 from conversation_store import add_exchange, clear_history, get_history, get_memory, get_name, save_name, save_summary
 from database.connection import connect
@@ -8,11 +9,8 @@ from database.connection import connect
 
 class PostgreSQLAppointmentWorkflowTests(unittest.TestCase):
     def setUp(self):
-        with connect() as connection:
-            connection.execute("""TRUNCATE
-                reminders_sent, bookings, pending_appointment_actions, pending_profile_updates,
-                handoffs, patient_accounts, patients, audit_logs
-                RESTART IDENTITY CASCADE""")
+        reset_tables("reminders_sent", "bookings", "pending_appointment_actions",
+                     "pending_profile_updates", "handoffs", "patient_accounts", "patients", "audit_logs")
         appointments.set_patient(70001, "Test Patient", "+201000000007")
 
     def test_booking_requires_confirmation_and_is_consumed_once(self):
@@ -105,8 +103,7 @@ class PostgreSQLAppointmentWorkflowTests(unittest.TestCase):
 
 class PostgreSQLConversationStoreTests(unittest.TestCase):
     def setUp(self):
-        with connect() as connection:
-            connection.execute("TRUNCATE messages, summaries, user_profiles RESTART IDENTITY CASCADE")
+        reset_tables("messages", "summaries", "user_profiles")
 
     def test_conversation_history_is_isolated_by_telegram_user(self):
         add_exchange(1001, "hello from one", "reply one")
