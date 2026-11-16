@@ -1,23 +1,8 @@
-"""PostgreSQL DB-API compatibility helpers for the clinic repositories."""
+"""PostgreSQL DB-API compatibility helpers backed by the shared SQLAlchemy pool."""
 from contextlib import contextmanager
-import os
 import re
 
-import psycopg
-from psycopg.rows import tuple_row
-
-
-def _database_url():
-    url = os.getenv("DATABASE_URL", "").strip()
-    if not url:
-        raise RuntimeError("DATABASE_URL is required")
-    if url.startswith("postgresql+psycopg://"):
-        return url.replace("postgresql+psycopg://", "postgresql://", 1)
-    if url.startswith("postgres://"):
-        return "postgresql://" + url[len("postgres://"):]
-    if not url.startswith("postgresql://"):
-        raise RuntimeError("DATABASE_URL must be a PostgreSQL URL")
-    return url
+from database.session import get_engine
 
 
 def sql(query):
@@ -33,11 +18,7 @@ def sql(query):
 
 class Connection:
     def __init__(self):
-        self._connection = psycopg.connect(
-            _database_url(),
-            application_name="telegram-clinic-bot",
-            row_factory=tuple_row,
-        )
+        self._connection = get_engine().raw_connection()
 
     def execute(self, query, params=()):
         return self._connection.execute(sql(query), params)
@@ -49,6 +30,7 @@ class Connection:
         self._connection.rollback()
 
     def close(self):
+        # SQLAlchemy's DBAPI proxy returns this physical connection to its pool.
         self._connection.close()
 
     def __enter__(self):
@@ -66,7 +48,6 @@ class Connection:
 
 
 def connect():
-    """Open a connection; use with-statement to guarantee transaction cleanup."""
     return Connection()
 
 
