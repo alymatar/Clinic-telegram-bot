@@ -431,56 +431,148 @@ def clear_pending_action(user_id, reason="cleared"):
 
 
 def confirm_pending_action(user_id):
-    # Lock the pending row so concurrent confirmations cannot both claim it.
-    with _conn() as c:
-        row = c.execute(
+    """Apply a confirmed action while holding its pending-row lock.
+
+    The pending row is deleted only after the operation returns. If the process
+    dies after a booking/cancellation/move commits but before this transaction
+    commits, a later confirmation detects the already-applied result and does
+    not repeat the side effect.
+    """
+    with _conn() as pending_connection:
+        pending = pending_connection.execute(
             "SELECT action, details, created FROM pending_appointment_actions WHERE user_id=? FOR UPDATE",
             (str(user_id),),
         ).fetchone()
-        if not row:
+        if not pending:
             return {"status": "no_pending_action"}
-        created = datetime.fromisoformat(row[2])
-        c.execute("DELETE FROM pending_appointment_actions WHERE user_id=?", (str(user_id),))
+
+        action, raw_details, created_text = pending
+        details = json.loads(raw_details)
+        created = datetime.fromisoformat(created_text)
         if now() - created >= timedelta(minutes=5):
-            record_event(c, actor_type="patient", actor_id=str(user_id),
-                         action="appointment_action.expired", entity_type="appointment_action",
-                         entity_id=str(user_id), status="expired", metadata={"action": row[0]})
+            pending_connection.execute(
+                "DELETE FROM pending_appointment_actions WHERE user_id=?", (str(user_id),)
+            )
+            record_event(
+                pending_connection, actor_type="patient", actor_id=str(user_id),
+                action="appointment_action.expired", entity_type="appointment_action",
+                entity_id=str(user_id), status="expired", metadata={"action": action},
+            )
             return {"status": "expired"}
-    action, details = row[0], json.loads(row[1])
-    if action == "cancel":
-        row, err = _my_upcoming_booking(user_id, details["appointment_id"])
-        if err:
-            return err
-        with _conn() as c:
-            c.execute("DELETE FROM bookings WHERE id=? AND account_id=?", (row[0], row[5]))
-            record_event(c, actor_type="patient", actor_id=str(user_id),
-                         action="appointment.cancelled", entity_type="appointment",
-                         entity_id=str(row[0]), old_values={"date": row[3], "time": row[4]})
-        return {"status": "cancelled", "appointment_id": row[0], "date": row[3], "time": row[4]}
-    if action == "move":
-        row, err = _my_upcoming_booking(user_id, details["appointment_id"])
-        if err:
-            return err
-        free = check_free_slots(details["new_date"])
-        if free["status"] != "ok" or details["new_time"] not in free["free_slots"]:
-            return {"status": "not_done", "reason": "the requested time is no longer available",
-                    "free_slots": free.get("free_slots", [])}
-        try:
-            with _conn() as c:
-                c.execute("UPDATE bookings SET day=?, slot=?, created=? WHERE id=? AND account_id=?",
-                          (free["date"], details["new_time"], now().isoformat(timespec="seconds"), row[0], row[5]))
-                record_event(c, actor_type="patient", actor_id=str(user_id),
-                             action="appointment.moved", entity_type="appointment", entity_id=str(row[0]),
-                             old_values={"date": row[3], "time": row[4]},
-                             new_values={"date": free["date"], "time": details["new_time"]})
-        except psycopg.errors.UniqueViolation:
-            return {"status": "not_done", "reason": "that time was just taken"}
-        return {"status": "moved", "appointment_id": row[0],
-                "old": {"date": row[3], "time": row[4]},
-                "new": {"date": free["date"], "time": details["new_time"]}}
-    if action == "book":
-        return save_appointment(details["name"], details["phone"], details["date"], details["time"], user_id=user_id)
-    return {"status": "not_done", "reason": "unknown pending action"}
+
+        result = None
+        if action == "cancel":
+            row, error = _my_upcoming_booking(user_id, details["appointment_id"])
+            if error:
+                # Recover a cancellation that committed just before a process crash.
+                account_id = _active_account_id(pending_connection, user_id)
+                existing = None
+                if account_id is not None:
+                    existing = pending_connection.execute(
+                        "SELECT id FROM bookings WHERE id=? AND account_id=?",
+                        (details["appointment_id"], account_id),
+                    ).fetchone()
+                if existing is None and account_id is not None:
+                    result = {
+                        "status": "cancelled",
+                        "appointment_id": details["appointment_id"],
+                        "date": details["date"],
+                        "time": details["time"],
+                    }
+                else:
+                    result = error
+            else:
+                with _conn() as operation_connection:
+                    deleted = operation_connection.execute(
+                        "DELETE FROM bookings WHERE id=? AND account_id=?",
+                        (row[0], row[5]),
+                    )
+                    if deleted.rowcount:
+                        record_event(
+                            operation_connection, actor_type="patient", actor_id=str(user_id),
+                            action="appointment.cancelled", entity_type="appointment",
+                            entity_id=str(row[0]), old_values={"date": row[3], "time": row[4]},
+                        )
+                result = {
+                    "status": "cancelled", "appointment_id": row[0],
+                    "date": row[3], "time": row[4],
+                }
+
+        elif action == "move":
+            row, error = _my_upcoming_booking(user_id, details["appointment_id"])
+            if error:
+                result = error
+            elif row[3] == details["new_date"] and row[4] == details["new_time"]:
+                # Recover a move that committed before the process stopped.
+                result = {
+                    "status": "moved", "appointment_id": row[0],
+                    "old": {"date": details["old_date"], "time": details["old_time"]},
+                    "new": {"date": row[3], "time": row[4]},
+                }
+            else:
+                free = check_free_slots(details["new_date"])
+                if free["status"] != "ok" or details["new_time"] not in free["free_slots"]:
+                    result = {
+                        "status": "not_done",
+                        "reason": "the requested time is no longer available",
+                        "free_slots": free.get("free_slots", []),
+                    }
+                else:
+                    try:
+                        with _conn() as operation_connection:
+                            updated = operation_connection.execute(
+                                "UPDATE bookings SET day=?, slot=?, created=? WHERE id=? AND account_id=?",
+                                (free["date"], details["new_time"],
+                                 now().isoformat(timespec="seconds"), row[0], row[5]),
+                            )
+                            if updated.rowcount:
+                                record_event(
+                                    operation_connection, actor_type="patient", actor_id=str(user_id),
+                                    action="appointment.moved", entity_type="appointment",
+                                    entity_id=str(row[0]),
+                                    old_values={"date": row[3], "time": row[4]},
+                                    new_values={"date": free["date"], "time": details["new_time"]},
+                                )
+                        if not updated.rowcount:
+                            result = {"status": "not_done", "reason": "the booking changed before it could be moved"}
+                        else:
+                            result = {
+                                "status": "moved", "appointment_id": row[0],
+                                "old": {"date": row[3], "time": row[4]},
+                                "new": {"date": free["date"], "time": details["new_time"]},
+                            }
+                    except psycopg.errors.UniqueViolation:
+                        result = {"status": "not_done", "reason": "that time was just taken"}
+
+        elif action == "book":
+            account_id = _active_account_id(pending_connection, user_id)
+            existing = None
+            if account_id is not None:
+                existing = pending_connection.execute(
+                    """SELECT id FROM bookings
+                       WHERE account_id=? AND day=? AND slot=? AND name=? AND phone=?""",
+                    (account_id, details["date"], details["time"],
+                     details["name"], details["phone"]),
+                ).fetchone()
+            if existing:
+                # Recover a booking that committed before the process stopped.
+                result = {
+                    "status": "saved", "appointment_id": existing[0],
+                    "name": details["name"], "phone": details["phone"],
+                    "date": details["date"], "time": details["time"],
+                }
+            else:
+                result = save_appointment(
+                    details["name"], details["phone"], details["date"], details["time"],
+                    user_id=user_id,
+                )
+        else:
+            result = {"status": "not_done", "reason": "unknown pending action"}
+
+        pending_connection.execute(
+            "DELETE FROM pending_appointment_actions WHERE user_id=?", (str(user_id),)
+        )
+        return result
 
 
 def create_handoff(user_id, reason, last_message="", urgent=False):
