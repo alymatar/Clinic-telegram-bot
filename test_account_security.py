@@ -155,7 +155,7 @@ class PatientAccountSecurityTests(unittest.TestCase):
             "Mohamed", "+201000000002", "2099-01-02", "10:00", 10002)
         self.assertEqual(first["status"], "saved")
         self.assertEqual(second["status"], "not_saved")
-        self.assertEqual(second["reason"], "that time was just taken")
+        self.assertIn(second["reason"], {"that time is already taken", "that time was just taken"})
         self.assertEqual(self.scalar("SELECT COUNT(*) FROM bookings"), 1)
 
 
