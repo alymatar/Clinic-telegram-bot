@@ -32,6 +32,28 @@ class PostgreSQLAppointmentWorkflowTests(unittest.TestCase):
             ).fetchone()[0]
         self.assertEqual(count, 1)
 
+    def test_confirmation_recovers_if_booking_commits_before_acknowledgement(self):
+        prepared = appointments.prepare_save_appointment(
+            70001, "Test Patient", "+201000000007", "2099-01-03", "10:00")
+        self.assertEqual(prepared["status"], "confirmation_required")
+        original_save = appointments.save_appointment
+
+        def save_then_crash(*args, **kwargs):
+            result = original_save(*args, **kwargs)
+            self.assertEqual(result["status"], "saved")
+            raise RuntimeError("simulated process failure after booking commit")
+
+        with patch.object(appointments, "save_appointment", side_effect=save_then_crash):
+            with self.assertRaisesRegex(RuntimeError, "simulated process failure"):
+                appointments.confirm_pending_action(70001)
+
+        self.assertEqual(self._booking_count(), 1)
+        self.assertIsNotNone(appointments.get_pending_action(70001))
+        recovered = appointments.confirm_pending_action(70001)
+        self.assertEqual(recovered["status"], "saved")
+        self.assertEqual(self._booking_count(), 1)
+        self.assertIsNone(appointments.get_pending_action(70001))
+
     def test_concurrent_confirmation_executes_pending_booking_once(self):
         prepared = appointments.prepare_save_appointment(
             70001, "Test Patient", "+201000000007", "2099-01-03", "10:30")
