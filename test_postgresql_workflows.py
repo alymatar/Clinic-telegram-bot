@@ -70,6 +70,34 @@ class PostgreSQLAppointmentWorkflowTests(unittest.TestCase):
         self.assertEqual(result["status"], "cancelled")
         self.assertEqual(self._booking_count(), 0)
 
+    def test_simultaneous_handoffs_for_one_patient_are_deduplicated(self):
+        barrier = threading.Barrier(5)
+        results, errors = [], []
+        lock = threading.Lock()
+
+        def request_handoff(index):
+            try:
+                barrier.wait()
+                result = appointments.create_handoff(
+                    70001, "patient requested staff", "message " + str(index))
+                with lock:
+                    results.append(result["handoff_id"])
+            except Exception as error:
+                with lock:
+                    errors.append(error)
+
+        threads = [threading.Thread(target=request_handoff, args=(i,)) for i in range(5)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=20)
+        self.assertFalse(errors)
+        self.assertTrue(all(not thread.is_alive() for thread in threads))
+        self.assertEqual(len(set(results)), 1)
+        with connect() as connection:
+            count = connection.execute("SELECT COUNT(*) FROM handoffs").fetchone()[0]
+        self.assertEqual(count, 1)
+
     def _booking_count(self):
         with connect() as connection:
             return connection.execute("SELECT COUNT(*) FROM bookings").fetchone()[0]
