@@ -37,6 +37,18 @@ A Telegram assistant for clinic FAQs, appointment booking, patient profiles, rem
 
 The bot checks the PostgreSQL connection at startup and refuses to start if the database is unavailable. Apply Alembic migrations before launching it.
 
+### Reset an earlier empty development database
+
+The initial PostgreSQL revision was adjusted during this rebuild, and the project intentionally does not provide a migration path from the unfinished draft schema. If you already started that earlier draft locally and ran its migration, reset the empty development database before applying the current schema:
+
+```bash
+docker compose down -v
+docker compose up -d db
+alembic upgrade head
+```
+
+**Warning:** `docker compose down -v` deletes the local PostgreSQL volume and all data in it. Use it only if that database contains no data you need. Do not run it against a production database.
+
 ## Database design
 
 All persistent application data uses the same PostgreSQL database:
