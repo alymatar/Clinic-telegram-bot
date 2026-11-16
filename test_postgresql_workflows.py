@@ -1,10 +1,8 @@
-import os
 import threading
 import unittest
-from unittest.mock import patch
 
 import appointments
-from conversation_store import add_exchange, clear_history, get_history, get_memory, get_name, save_name
+from conversation_store import add_exchange, clear_history, get_history, get_memory, get_name, save_name, save_summary
 from database.connection import connect
 
 
