@@ -1,5 +1,6 @@
 import threading
 import unittest
+import psycopg
 from unittest.mock import patch
 
 from database.testing import reset_tables
@@ -132,6 +133,18 @@ class PatientAccountSecurityTests(unittest.TestCase):
         self.assertEqual(self.scalar("SELECT COUNT(*) FROM patients"), 1)
         self.assertEqual(self.scalar(
             "SELECT COUNT(*) FROM audit_logs WHERE action='account.linked'"), 1)
+
+    def test_database_rejects_booking_with_mismatched_telegram_owner(self):
+        appointments.set_patient(10001, "Ahmed", "+201000000001")
+        account_id = appointments.ensure_telegram_account(10001)["account_id"]
+        with self.assertRaises(psycopg.errors.ForeignKeyViolation):
+            with connect() as connection:
+                connection.execute(
+                    """INSERT INTO bookings(name, phone, day, slot, created, user_id, account_id)
+                       VALUES(?,?,?,?,?,?,?)""",
+                    ("Ahmed", "+201000000001", "2099-01-03", "10:00",
+                     "2026-01-01T00:00:00", "10002", account_id),
+                )
 
     def test_booking_is_persisted_with_own_account_id(self):
         appointments.set_patient(10001, "Ahmed", "+201000000001")
