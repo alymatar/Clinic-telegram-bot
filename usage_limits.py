@@ -1,16 +1,11 @@
-"""Per-user, persistent rate limits for LLM requests.
-
-Limits are enforced in the same SQLite database as appointments. A single
-BEGIN IMMEDIATE transaction makes check-and-record atomic across threads and
-processes sharing this database file.
-"""
+"""Per-user rolling LLM quotas enforced transactionally in PostgreSQL."""
+from datetime import datetime, timedelta, timezone
 import os
-import sqlite3
 import time
-from pathlib import Path
+
+from database.connection import connect
 
 
-DB = Path(__file__).with_name("clinic.sqlite3")
 WINDOW_SECONDS = 60
 DAY_SECONDS = 24 * 60 * 60
 
@@ -57,39 +52,16 @@ def validate_input_length(message):
     return len(message)
 
 
-def _connect():
-    connection = sqlite3.connect(DB, timeout=15)
-    connection.execute("PRAGMA busy_timeout = 15000")
-    return connection
-
-
 def ensure_schema():
-    connection = _connect()
-    try:
-        with connection:
-            connection.execute("""
-                CREATE TABLE IF NOT EXISTS llm_usage_events (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    user_id TEXT NOT NULL,
-                    created_at REAL NOT NULL
-                )
-            """)
-            connection.execute(
-                "CREATE INDEX IF NOT EXISTS idx_llm_usage_user_time "
-                "ON llm_usage_events(user_id, created_at)"
-            )
-    finally:
-        connection.close()
+    """Compatibility no-op: Alembic owns all schema changes."""
+    return None
 
 
 def check_and_record_request(user_id, per_minute_limit=None, per_24h_limit=None, now=None):
-    """Record one accepted request or return (False, retry_seconds, limit_type).
-
-    A request rejected by either quota is not inserted. The 24-hour quota is
-    a rolling window. The caller should fail closed if this function raises.
-    """
+    """Atomically check both rolling quotas and record only accepted requests."""
     if isinstance(user_id, bool) or user_id is None or not str(user_id).strip():
         raise ValueError("user_id is required")
+    user_key = str(user_id).strip()
     if per_minute_limit is None or per_24h_limit is None:
         configured_minute, configured_day = get_user_limits()
         per_minute_limit = configured_minute if per_minute_limit is None else per_minute_limit
@@ -99,57 +71,38 @@ def check_and_record_request(user_id, per_minute_limit=None, per_24h_limit=None,
             raise ValueError(f"{name} must be a positive integer")
 
     timestamp = time.time() if now is None else float(now)
-    minute_cutoff = timestamp - WINDOW_SECONDS
-    day_cutoff = timestamp - DAY_SECONDS
-    ensure_schema()
-    connection = _connect()
-    try:
-        connection.execute("BEGIN IMMEDIATE")
-        # Old records are no longer needed for either configured window.
-        # Global expiry prevents old events for inactive users accumulating forever.
-        connection.execute(
-            "DELETE FROM llm_usage_events WHERE created_at<=?",
-            (day_cutoff,),
-        )
-        minute_count = connection.execute(
-            "SELECT COUNT(*) FROM llm_usage_events WHERE user_id=? AND created_at>?",
-            (str(user_id), minute_cutoff),
-        ).fetchone()[0]
-        if minute_count >= per_minute_limit:
-            oldest = connection.execute(
-                "SELECT MIN(created_at) FROM ("
-                "SELECT created_at FROM llm_usage_events WHERE user_id=? AND created_at>? "
-                "ORDER BY created_at LIMIT ?)",
-                (str(user_id), minute_cutoff, per_minute_limit),
-            ).fetchone()[0]
-            connection.rollback()
-            return False, max(1, int(oldest + WINDOW_SECONDS - timestamp + 0.999)), "minute"
+    current = datetime.fromtimestamp(timestamp, timezone.utc)
+    minute_cutoff = current - timedelta(seconds=WINDOW_SECONDS)
+    day_cutoff = current - timedelta(seconds=DAY_SECONDS)
 
-        day_count = connection.execute(
-            "SELECT COUNT(*) FROM llm_usage_events WHERE user_id=? AND created_at>?",
-            (str(user_id), day_cutoff),
-        ).fetchone()[0]
-        if day_count >= per_24h_limit:
-            oldest = connection.execute(
-                "SELECT MIN(created_at) FROM ("
-                "SELECT created_at FROM llm_usage_events WHERE user_id=? AND created_at>? "
-                "ORDER BY created_at LIMIT ?)",
-                (str(user_id), day_cutoff, per_24h_limit),
-            ).fetchone()[0]
-            connection.rollback()
-            return False, max(1, int(oldest + DAY_SECONDS - timestamp + 0.999)), "24-hour"
+    with connect() as connection:
+        # Serialize only requests from the same user; unrelated users proceed concurrently.
+        connection.execute("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", (user_key,))
+        connection.execute("DELETE FROM llm_usage_events WHERE created_at <= ?", (day_cutoff,))
+
+        minute_rows = connection.execute(
+            """SELECT created_at FROM llm_usage_events
+               WHERE user_id=? AND created_at>? ORDER BY created_at LIMIT ?""",
+            (user_key, minute_cutoff, per_minute_limit),
+        ).fetchall()
+        if len(minute_rows) >= per_minute_limit:
+            retry = (minute_rows[0]["created_at"] + timedelta(seconds=WINDOW_SECONDS) - current).total_seconds()
+            return False, max(1, int(retry + 0.999)), "minute"
+
+        day_rows = connection.execute(
+            """SELECT created_at FROM llm_usage_events
+               WHERE user_id=? AND created_at>? ORDER BY created_at LIMIT ?""",
+            (user_key, day_cutoff, per_24h_limit),
+        ).fetchall()
+        if len(day_rows) >= per_24h_limit:
+            retry = (day_rows[0]["created_at"] + timedelta(seconds=DAY_SECONDS) - current).total_seconds()
+            return False, max(1, int(retry + 0.999)), "24-hour"
 
         connection.execute(
             "INSERT INTO llm_usage_events(user_id, created_at) VALUES (?, ?)",
-            (str(user_id), timestamp),
+            (user_key, current),
         )
-        connection.commit()
-        return True, 0, None
-    except Exception:
-        connection.rollback()
-        raise
-    finally:
-        connection.close()
+    return True, 0, None
 
 
 def record_llm_request(user_id):
