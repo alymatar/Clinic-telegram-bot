@@ -122,7 +122,7 @@ The GitHub Actions workflow starts PostgreSQL 16, applies Alembic migrations, ch
 python -m unittest discover -v
 ```
 
-The integration tests require a disposable PostgreSQL database configured by `DATABASE_URL`. They truncate their test tables; never point the test suite at a production database.
+The integration tests require a disposable PostgreSQL database configured by `DATABASE_URL`; its database name must end in `_test` (the CI database is `clinic_bot_test`). A safety helper refuses to truncate tables in any other database unless `ALLOW_DESTRUCTIVE_TEST_DATABASE=1` is explicitly set. Never set that override for a production database.
 
 ## Main files
 
