@@ -78,7 +78,7 @@ def check_and_record_request(user_id, per_minute_limit=None, per_24h_limit=None,
     with connect() as connection:
         # Serialize only requests from the same user; unrelated users proceed concurrently.
         connection.execute("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", (user_key,))
-        connection.execute("DELETE FROM llm_usage_events WHERE created_at <= ?", (day_cutoff,))
+        connection.execute("DELETE FROM llm_usage_events WHERE user_id=? AND created_at <= ?", (user_key, day_cutoff))
 
         minute_rows = connection.execute(
             """SELECT created_at FROM llm_usage_events
