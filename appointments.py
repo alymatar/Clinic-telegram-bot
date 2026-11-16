@@ -96,7 +96,7 @@ def revoke_telegram_account(user_id, *, actor_id, reason="operator_revoked"):
         raise ValueError("reason must be an approved account-revocation code")
     with _conn() as c:
         row = c.execute(
-            "SELECT id, status FROM patient_accounts WHERE telegram_user_id=?",
+            "SELECT id, status FROM patient_accounts WHERE telegram_user_id=? FOR UPDATE",
             (telegram_user_id,),
         ).fetchone()
         if not row or row[1] == "revoked":
