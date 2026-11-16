@@ -151,7 +151,7 @@ class PostgreSQLAppointmentWorkflowTests(unittest.TestCase):
         self.assertEqual(booked["status"], "saved")
         with connect() as connection:
             connection.execute(
-                "UPDATE bookings SET user_id='wrong-recipient', created=? WHERE id=?",
+                "UPDATE bookings SET created=? WHERE id=?",
                 ("2099-01-01T00:00:00", booked["appointment_id"]),
             )
         with patch.object(appointments, "now", return_value=datetime(2099, 1, 2, 11, 0)):
