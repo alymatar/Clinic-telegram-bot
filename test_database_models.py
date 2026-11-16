@@ -30,6 +30,21 @@ class DatabaseModelTests(unittest.TestCase):
         }
         self.assertIn(("day", "slot"), unique_columns)
 
+    def test_booking_owner_is_a_composite_foreign_key(self):
+        bookings = Base.metadata.tables["bookings"]
+        owner_fk = next(
+            fk for fk in bookings.foreign_key_constraints
+            if fk.name == "fk_bookings_account_telegram_owner"
+        )
+        self.assertEqual(
+            [column.name for column in owner_fk.columns],
+            ["account_id", "user_id"],
+        )
+        self.assertEqual(
+            [element.column.name for element in owner_fk.elements],
+            ["id", "telegram_user_id"],
+        )
+
     def test_audit_log_is_not_coupled_to_patient_foreign_keys(self):
         audit = Base.metadata.tables["audit_logs"]
         self.assertEqual(len(list(audit.foreign_keys)), 0)
