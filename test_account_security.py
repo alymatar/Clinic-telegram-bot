@@ -2,17 +2,15 @@ import threading
 import unittest
 from unittest.mock import patch
 
+from database.testing import reset_tables
 import appointments
 from database.connection import connect
 
 
 class PatientAccountSecurityTests(unittest.TestCase):
     def setUp(self):
-        with connect() as connection:
-            connection.execute("""TRUNCATE
-                reminders_sent, bookings, pending_appointment_actions, pending_profile_updates,
-                handoffs, patient_accounts, patients, audit_logs
-                RESTART IDENTITY CASCADE""")
+        reset_tables("reminders_sent", "bookings", "pending_appointment_actions",
+                     "pending_profile_updates", "handoffs", "patient_accounts", "patients", "audit_logs")
 
     def scalar(self, query, params=()):
         with connect() as connection:
