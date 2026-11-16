@@ -1,13 +1,12 @@
 import os
 import json
-import sqlite3
+import psycopg
 from dotenv import load_dotenv
 from datetime import datetime, date as date_cls, timedelta
-from pathlib import Path
-from audit import ensure_schema, record_event, log_event
+from database.connection import connect
+from audit import record_event, log_event
 
 load_dotenv(override=True)
-DB = Path(__file__).with_name("clinic.sqlite3")
 def now():
     """Current time in the clinic's timezone (CLINIC_TIMEZONE in .env, default Cairo)."""
     name = os.getenv("CLINIC_TIMEZONE", "Africa/Cairo").strip()
@@ -37,111 +36,9 @@ def _settings():
 
 
 def _conn():
-    c = sqlite3.connect(DB, timeout=15)
-    c.execute("PRAGMA busy_timeout = 15000")
-    c.execute("PRAGMA foreign_keys = ON")
-    c.execute("""CREATE TABLE IF NOT EXISTS bookings (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        name TEXT NOT NULL, phone TEXT NOT NULL,
-        day TEXT NOT NULL, slot TEXT NOT NULL, created TEXT NOT NULL, user_id TEXT,
-        UNIQUE(day, slot))""")
-    c.execute("""CREATE TABLE IF NOT EXISTS reminders_sent (
-        booking_id INTEGER NOT NULL, day TEXT NOT NULL, slot TEXT NOT NULL,
-        sent TEXT NOT NULL, PRIMARY KEY (booking_id, day, slot))""")
-    c.execute("""CREATE TABLE IF NOT EXISTS handoffs (
-        id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, name TEXT, phone TEXT,
-        reason TEXT NOT NULL, last_message TEXT, urgent INTEGER NOT NULL DEFAULT 0,
-        created TEXT NOT NULL, notified INTEGER NOT NULL DEFAULT 0)""")
+    """Open a PostgreSQL connection; schema is managed by Alembic."""
+    return connect()
 
-    # Serialize schema migration so two first-time updates cannot migrate the
-    # legacy tables simultaneously.
-    c.execute("BEGIN IMMEDIATE")
-
-    # Separate patient records from Telegram account identities.
-    tables = {row[0] for row in c.execute(
-        "SELECT name FROM sqlite_master WHERE type='table'"
-    )}
-    if "patients" in tables:
-        columns = {row[1] for row in c.execute("PRAGMA table_info(patients)")}
-        if "user_id" in columns and "id" not in columns:
-            if "patients_legacy" in tables:
-                raise RuntimeError("Both legacy patient tables exist; manual migration review required")
-            c.execute("ALTER TABLE patients RENAME TO patients_legacy")
-
-    c.execute("""CREATE TABLE IF NOT EXISTS patients (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        name TEXT NOT NULL,
-        phone TEXT NOT NULL,
-        updated TEXT NOT NULL)""")
-    c.execute("""CREATE TABLE IF NOT EXISTS patient_accounts (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        telegram_user_id TEXT NOT NULL UNIQUE,
-        patient_id INTEGER UNIQUE,
-        status TEXT NOT NULL DEFAULT 'active'
-            CHECK(status IN ('active', 'revoked')),
-        created_at TEXT NOT NULL,
-        linked_at TEXT,
-        revoked_at TEXT,
-        FOREIGN KEY(patient_id) REFERENCES patients(id))""")
-
-    tables = {row[0] for row in c.execute(
-        "SELECT name FROM sqlite_master WHERE type='table'"
-    )}
-    if "patients_legacy" in tables:
-        legacy_rows = c.execute(
-            "SELECT user_id, name, phone, updated FROM patients_legacy"
-        ).fetchall()
-        for telegram_user_id, name, phone, updated in legacy_rows:
-            cur = c.execute(
-                "INSERT INTO patients(name, phone, updated) VALUES(?,?,?)",
-                (name, phone, updated),
-            )
-            patient_id = cur.lastrowid
-            c.execute(
-                """INSERT INTO patient_accounts
-                   (telegram_user_id, patient_id, status, created_at, linked_at)
-                   VALUES (?, ?, 'active', ?, ?)""",
-                (str(telegram_user_id), patient_id, updated, updated),
-            )
-        c.execute("DROP TABLE patients_legacy")
-
-    # Older databases may not have stored the Telegram owner on bookings yet.
-    booking_columns = {row[1] for row in c.execute("PRAGMA table_info(bookings)")}
-    if "user_id" not in booking_columns:
-        c.execute("ALTER TABLE bookings ADD COLUMN user_id TEXT")
-        booking_columns.add("user_id")
-
-    # Preserve existing Telegram ownership. Never infer ownership from a phone match.
-    c.execute(
-        """INSERT OR IGNORE INTO patient_accounts
-           (telegram_user_id, status, created_at)
-           SELECT DISTINCT user_id, 'active', ?
-           FROM bookings WHERE user_id IS NOT NULL AND TRIM(user_id) <> ''""",
-        (now().isoformat(timespec="seconds"),),
-    )
-
-    booking_columns = {row[1] for row in c.execute("PRAGMA table_info(bookings)")}
-    if "account_id" not in booking_columns:
-        c.execute("ALTER TABLE bookings ADD COLUMN account_id INTEGER")
-    c.execute(
-        """UPDATE bookings
-           SET account_id = (
-               SELECT id FROM patient_accounts
-               WHERE telegram_user_id = bookings.user_id
-           )
-           WHERE account_id IS NULL AND user_id IS NOT NULL"""
-    )
-
-    c.execute("""CREATE TABLE IF NOT EXISTS pending_appointment_actions (
-        user_id TEXT PRIMARY KEY, action TEXT NOT NULL, details TEXT NOT NULL,
-        created TEXT NOT NULL)""")
-    c.execute("""CREATE TABLE IF NOT EXISTS pending_profile_updates (
-        user_id TEXT PRIMARY KEY, field TEXT NOT NULL, created TEXT NOT NULL)""")
-    c.execute("CREATE INDEX IF NOT EXISTS idx_bookings_user_day ON bookings(user_id, day, slot)")
-    c.execute("CREATE INDEX IF NOT EXISTS idx_bookings_account_day ON bookings(account_id, day, slot)")
-    ensure_schema(c)
-    c.commit()
-    return c
 
 def _normalize_telegram_user_id(user_id):
     if isinstance(user_id, bool) or user_id is None:
@@ -177,7 +74,6 @@ def _get_or_create_account(connection, user_id):
 def ensure_telegram_account(user_id):
     """Create an account for a private Telegram identity, or report its status."""
     with _conn() as c:
-        c.execute("BEGIN IMMEDIATE")
         account = _get_or_create_account(c, user_id)
         if account["status"] != "active":
             record_event(
@@ -275,10 +171,10 @@ def set_patient(user_id, name, phone):
         previous = None
         if patient_id is None:
             cursor = c.execute(
-                "INSERT INTO patients(name, phone, updated) VALUES(?,?,?)",
+                "INSERT INTO patients(name, phone, updated) VALUES(?,?,?) RETURNING id",
                 (name, phone, now().isoformat(timespec="seconds")),
             )
-            patient_id = cursor.lastrowid
+            patient_id = cursor.fetchone()[0]
             linked = c.execute(
                 """UPDATE patient_accounts SET patient_id=?, linked_at=?
                    WHERE id=? AND patient_id IS NULL AND status='active'""",
@@ -510,7 +406,7 @@ def _save_pending_action(user_id, action, details):
 def get_pending_action(user_id):
     with _conn() as c:
         row = c.execute(
-            "SELECT action, details, created FROM pending_appointment_actions WHERE user_id=?",
+            "SELECT action, details, created FROM pending_appointment_actions WHERE user_id=? FOR UPDATE",
             (str(user_id),),
         ).fetchone()
         if not row:
@@ -581,7 +477,7 @@ def confirm_pending_action(user_id):
                              action="appointment.moved", entity_type="appointment", entity_id=str(row[0]),
                              old_values={"date": row[3], "time": row[4]},
                              new_values={"date": free["date"], "time": details["new_time"]})
-        except sqlite3.IntegrityError:
+        except psycopg.errors.UniqueViolation:
             return {"status": "not_done", "reason": "that time was just taken"}
         return {"status": "moved", "appointment_id": row[0],
                 "old": {"date": row[3], "time": row[4]},
@@ -612,14 +508,16 @@ def create_handoff(user_id, reason, last_message="", urgent=False):
                     "handoff_id": recent[0], "clinic_phone": os.getenv("CLINIC_PHONE", "").strip(),
                     "profile_known": bool(name)}
         cursor = c.execute(
-            "INSERT INTO handoffs (user_id,name,phone,reason,last_message,urgent,created) VALUES (?,?,?,?,?,?,?)",
-            (str(user_id), name, phone, str(reason)[:300], str(last_message)[:500], 1 if urgent else 0,
+            "INSERT INTO handoffs (user_id,name,phone,reason,last_message,urgent,created) "
+            "VALUES (?,?,?,?,?,?,?) RETURNING id",
+            (str(user_id), name, phone, str(reason)[:300], str(last_message)[:500], bool(urgent),
              now().isoformat(timespec="seconds")),
         )
+        handoff_id = cursor.fetchone()[0]
         record_event(c, actor_type="patient", actor_id=str(user_id),
-                     action="handoff.created", entity_type="handoff", entity_id=str(cursor.lastrowid),
+                     action="handoff.created", entity_type="handoff", entity_id=str(handoff_id),
                      status="queued", metadata={"urgent": bool(urgent), "profile_known": bool(name)})
-    return {"status": "queued", "handoff_id": cursor.lastrowid,
+    return {"status": "queued", "handoff_id": handoff_id,
             "clinic_phone": os.getenv("CLINIC_PHONE", "").strip(), "profile_known": bool(name)}
 
 
@@ -791,14 +689,16 @@ def save_appointment(name, phone, day, time, user_id):
                    WHERE EXISTS (
                        SELECT 1 FROM patient_accounts
                        WHERE id=? AND status='active'
-                   )""",
+                   ) RETURNING id""",
                 (name.strip(), phone.strip(), free["date"], slot,
                  now().isoformat(timespec="seconds"), str(user_id), account_id, account_id))
-            if cur.rowcount != 1:
+            inserted = cur.fetchone()
+            if inserted is None:
                 return {"status": "not_saved", "reason": "Telegram account is not active"}
+            booking_id = inserted[0]
             record_event(c, actor_type="patient", actor_id=str(user_id),
                          action="appointment.booked", entity_type="appointment",
-                         entity_id=str(cur.lastrowid), new_values={"date": free["date"], "time": slot})
+                         entity_id=str(booking_id), new_values={"date": free["date"], "time": slot})
     except sqlite3.IntegrityError:   # someone booked the same slot a moment ago
         try:
             log_event(actor_type="patient", actor_id=str(user_id),
@@ -808,7 +708,7 @@ def save_appointment(name, phone, day, time, user_id):
             pass
         return {"status": "not_saved", "reason": "that time was just taken",
                 "free_slots": check_free_slots(day).get("free_slots", [])}
-    return {"status": "saved", "appointment_id": cur.lastrowid, "name": name.strip(),
+    return {"status": "saved", "appointment_id": booking_id, "name": name.strip(),
             "phone": phone.strip(), "date": free["date"], "time": slot}
 
 
