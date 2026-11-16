@@ -60,6 +60,18 @@ def check_database_connection() -> bool:
     )
     checks += " AND to_regclass('public.alembic_version') IS NOT NULL"
     checks += """ AND EXISTS (
+        SELECT 1 FROM pg_constraint c JOIN pg_class t ON t.oid=c.conrelid
+        JOIN pg_namespace n ON n.oid=t.relnamespace
+        WHERE n.nspname='public' AND t.relname='bookings'
+          AND c.conname='uq_bookings_day_slot' AND c.contype='u'
+    )"""
+    checks += """ AND EXISTS (
+        SELECT 1 FROM pg_constraint c JOIN pg_class t ON t.oid=c.conrelid
+        JOIN pg_namespace n ON n.oid=t.relnamespace
+        WHERE n.nspname='public' AND t.relname='bookings'
+          AND c.conname='fk_bookings_account_telegram_owner' AND c.contype='f'
+    )"""
+    checks += """ AND EXISTS (
         SELECT 1 FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
         JOIN pg_namespace n ON n.oid=c.relnamespace
         WHERE n.nspname='public' AND c.relname='audit_logs'
