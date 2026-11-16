@@ -12,6 +12,16 @@ from psycopg.types.json import Jsonb
 from database.connection import connection_scope
 
 
+def _utc_timestamp(value):
+    if isinstance(value, str):
+        value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if not isinstance(value, datetime):
+        raise ValueError("audit date filters must be datetime values or ISO timestamps")
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
 def ensure_schema(connection=None):
     """Compatibility no-op: Alembic owns all schema changes."""
     return None
@@ -54,10 +64,10 @@ def list_events(*, actor_type=None, actor_id=None, action=None, entity_type=None
             values.append(str(value))
     if since is not None:
         filters.append("occurred_at >= ?")
-        values.append(datetime.fromisoformat(since.replace("Z", "+00:00")) if isinstance(since, str) else since)
+        values.append(_utc_timestamp(since))
     if until is not None:
         filters.append("occurred_at <= ?")
-        values.append(datetime.fromisoformat(until.replace("Z", "+00:00")) if isinstance(until, str) else until)
+        values.append(_utc_timestamp(until))
     where = (" WHERE " + " AND ".join(filters)) if filters else ""
 
     with connection_scope() as connection:
