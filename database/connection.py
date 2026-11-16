@@ -4,7 +4,7 @@ import os
 import re
 
 import psycopg
-from psycopg.rows import dict_row
+from psycopg.rows import tuple_row
 
 
 def _database_url():
@@ -36,7 +36,7 @@ class Connection:
         self._connection = psycopg.connect(
             _database_url(),
             application_name="telegram-clinic-bot",
-            row_factory=dict_row,
+            row_factory=tuple_row,
         )
 
     def execute(self, query, params=()):
