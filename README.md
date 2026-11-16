@@ -67,7 +67,7 @@ Alembic owns schema creation and changes. Application requests do not create or 
 - `patients.id` is the clinic's internal patient-record identifier.
 - `patient_accounts.telegram_user_id` identifies the Telegram account.
 - A unique constraint allows one patient record to be linked to at most one Telegram account, and one Telegram account to at most one patient record.
-- Each booking stores its owning `account_id`; patient booking queries are scoped to that account.
+- Each booking stores its owning `account_id` and Telegram `user_id`; a composite PostgreSQL foreign key requires both values to belong to the same patient account. Patient booking queries are scoped to that account.
 - A Telegram user can only create or update the profile linked to their own Telegram account. The bot does not let a patient claim another record using a phone number or patient ID.
 - `appointments.revoke_telegram_account(...)` is an internal operator function, not a patient-facing command.
 
@@ -81,7 +81,7 @@ PostgreSQL enforces a unique constraint on `(day, slot)`, so two users cannot bo
 
 Each incoming Telegram update is claimed in `telegram_processed_updates` using Telegram's unique `update_id`. The primary key allows only one handler invocation to claim a given update. States are `processing`, `completed`, and `failed`.
 
-The policy is intentionally at-most-once, not exactly-once. A crash after claiming an update can leave it in `processing`, which blocks automatic replay. Do not automatically reset such rows: first investigate whether the related business operation already committed. Completed and failed rows older than 30 days are cleaned up; processing rows are never automatically deleted. Telegram message delivery itself can still be ambiguous if Telegram accepts a message but the acknowledgement is lost.
+The policy is intentionally at-most-once, not exactly-once. A crash after claiming an update can leave it in `processing`, which blocks automatic replay. Do not automatically reset such rows: first investigate whether the related business operation already committed. Confirmed appointment actions retain their pending record until the action returns; booking, cancellation, and move confirmations also check for an already-applied result so a crash between the business commit and confirmation acknowledgement can be recovered safely. Completed and failed rows older than 30 days are cleaned up; processing rows are never automatically deleted. Telegram message delivery itself can still be ambiguous if Telegram accepts a message but the acknowledgement is lost.
 
 ### LLM usage limits
 
