@@ -6,7 +6,7 @@ from datetime import datetime, date as date_cls, timedelta
 from database.connection import connect
 from audit import record_event, log_event
 
-load_dotenv()
+load_dotenv(override=True)
 def now():
     """Current time in the clinic's timezone (CLINIC_TIMEZONE in .env, default Cairo)."""
     name = os.getenv("CLINIC_TIMEZONE", "Africa/Cairo").strip()
