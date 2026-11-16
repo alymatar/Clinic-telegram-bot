@@ -93,8 +93,7 @@ class UpdateIdempotencyTests(unittest.TestCase):
 
 class IdempotentHandlerTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        with connect() as connection:
-            connection.execute("TRUNCATE telegram_processed_updates")
+        reset_tables("telegram_processed_updates")
 
     async def test_duplicate_handler_call_executes_body_once(self):
         calls = []
